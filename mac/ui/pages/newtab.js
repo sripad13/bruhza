@@ -13,6 +13,7 @@ async function load() {
   $('#today').textContent = d.today.toLocaleString();
   $('#week').textContent = d.week.toLocaleString();
   $('#total').textContent = d.total.toLocaleString();
+  if (d.tor) { document.title = 'Tor tab'; $('#tor-note').hidden = false; }
   const grid = $('#dials');
   grid.replaceChildren();
   d.dials.forEach((dial, i) => {

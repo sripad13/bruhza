@@ -1,18 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FF0D0E11</color>
-    <color name="bar">#FF121418</color>
-    <color name="surface">#FF181A20</color>
-    <color name="line">#FF2C3039</color>
-    <color name="text">#FFEDEEF0</color>
-    <color name="muted">#FF8B90A0</color>
-    <color name="dim">#FF5C6170</color>
+    <color name="bg">#FF0A0A0B</color>
+    <color name="bar">#FF0E0E10</color>
+    <color name="surface">#FF141416</color>
+    <color name="line">#FF2A2A2E</color>
+    <color name="text">#FFF2F2F3</color>
+    <color name="muted">#FF7C7C84</color>
+    <color name="dim">#FF4A4A52</color>
     <color name="lime">#FFD4F20A</color>
-    <color name="lime_soft">#FF232A06</color>
-    <color name="ink">#FF0D0E11</color>
-    <color name="shield">#FFFF9A4D</color>
-    <color name="shield_bg">#FF3A2414</color>
-    <color name="vpn">#FF7DD3A8</color>
-    <color name="vpn_bg">#FF16301F</color>
+    <color name="lime_soft">#FF1E2207</color>
+    <color name="ink">#FF0A0A0B</color>
+    <color name="shield">#FFD4F20A</color>
+    <color name="shield_bg">#FF1E2207</color>
+    <color name="vpn">#FFD4F20A</color>
+    <color name="vpn_bg">#FF1E2207</color>
     <color name="icon_bg">#FF13151A</color>
+    <color name="tor">#FFB07CFF</color>
 </resources>

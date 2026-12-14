@@ -1,16 +1,33 @@
-# Bruhza browser
+# Bruhza
 
-Bruhza is a private, fast browser for Mac and Android that mixes:
+A private, fast browser for **Mac** and **Android** that takes the standout feature from each major browser.
 
-| From | In Bruhza |
-|---|---|
-| **Brave** | Shields: ad and tracker blocking with a per-page counter, an on/off switch for each site, and stats. Android also upgrades links to HTTPS and blocks third-party cookies. |
-| **Opera** | A sidebar with workspaces (Work / Personal / Shopping) and messenger panels (WhatsApp, Telegram, Messenger, YouTube Music), speed dial and a VPN switch. |
-| **Edge** | Vertical tabs, sleeping tabs (idle tabs unload to save memory), Collections and an AI side panel that can read the page and your tabs. |
+**Download for Android:** [Bruhza.apk (latest build)](https://github.com/sripad13/bruhza/releases/latest/download/Bruhza.apk)
+
+| From | Feature | Mac | Android |
+|---|---|---|---|
+| **Chrome** | Extensions from the Chrome Web Store | ✅ "Add to Chrome" works, and extension buttons show in the toolbar | ❌ Android WebView can't run extensions |
+| **Chrome** | Sync | ✅ Bruhza Sync (end-to-end encrypted) | ✅ |
+| **Safari** | Keychain-style passwords | ✅ Saves passwords and fills them when you click a login field; encrypted with the macOS keychain | ✅ Encrypted with the Android Keystore |
+| **Safari** | Handoff | ✅ Send a tab to your phone, and see your phone's open tabs | ✅ |
+| **Safari** | Battery life | ✅ Battery saver: idle tabs sleep after 5 minutes on battery | ✅ |
+| **Edge** | AI side panel (Copilot-style) | ✅ Bruhza AI reads the page and your tabs | ✅ |
+| **Edge** | Sleeping tabs | ✅ | ✅ |
+| **Edge** | Vertical tabs, Collections | ✅ | Tab list + Collections |
+| **Firefox** | Multi-account container tabs | ✅ Personal, Work, Banking and Shopping, each with its own cookies and logins | ✅ (needs WebView 110+) |
+| **Brave** | Shields: ad and tracker blocking | ✅ | ✅ (also blocks third-party cookies and upgrades to HTTPS) |
+| **Brave** | Tor private tabs | ✅ Needs Tor installed (`brew install tor`) | ✅ Tor mode through the Orbot app |
+| **Vivaldi** | Tab tiling | ✅ Up to 4 tabs side by side | ✅ Split screen with 2 tabs |
+| **Vivaldi** | Feed reader (RSS) | ✅ | ✅ |
+| **Vivaldi** | Mail | Gmail and Outlook in the sidebar | Mail shortcuts in the ⋮ menu |
+| **Opera** | Sidebar messengers | ✅ WhatsApp, Telegram, Messenger, YouTube Music | — |
+| **Opera** | Workspaces, speed dial | ✅ | ✅ |
+| **Opera** | VPN | ✅ Routes through your VPN provider's server | ✅ |
 
 ```
-mac/       Electron app (Chromium engine). Builds Bruhza.dmg for Apple silicon and Intel Macs.
-android/   Native Kotlin app (Android System WebView, also Chromium). Open in Android Studio.
+mac/           Electron app (Chromium engine)
+android/       Native Kotlin app (Android System WebView, also Chromium)
+sync-server/   Tiny Cloudflare Worker that relays encrypted sync data
 ```
 
 ## Mac: run and build
@@ -20,40 +37,49 @@ You need Node.js 20 or newer.
 ```bash
 cd mac
 npm install
-npm start            # run Bruhza in development
-npm run dist:mac     # build dist/Bruhza-0.1.0-arm64.dmg and the x64 build
+npm start            # run Bruhza
+npm run dist:mac     # build a .dmg for Apple silicon and Intel
 ```
 
-The first launch downloads the Shields filter lists (EasyList, EasyPrivacy and Ghostery's lists) and caches them.
+| Shortcut | Action |
+|---|---|
+| ⌘T / ⇧⌘N | New tab / new Tor tab |
+| ⌘-click a tab | Tile it next to the current tab |
+| Right-click a tab | Tile, open it in a container, send it to a device, move it to a workspace |
+| ⌘K | Bruhza AI |
+| ⌥⌘P / ⌥⌘R | Passwords / Feeds |
+| ⇧⌘H | Send the page to your devices |
+| ⌘D | Save the page to a collection |
 
-Shortcuts: ⌘T new tab · ⌘W close tab · ⌘L address bar · ⌘K Bruhza AI · ⌘D save to a collection · ⇧⌘S Shields · ⌃Tab next tab.
+**Extensions:** open **Extensions → Get Extensions from Chrome Web Store** and click **Add to Chrome**. Most extensions work, including Dark Reader, password managers and uBlock Origin Lite. A few that need deep Chrome internals may not.
 
-**Shipping to other people:** an unsigned app triggers a macOS Gatekeeper warning. To avoid it, sign and notarize the app with an Apple Developer ID ($99/year). See electron-builder's "Code Signing" docs and set `CSC_LINK`, `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`.
+**Tor tabs:** install Tor once with `brew install tor`. Bruhza starts it when you open a Tor tab. Tor tabs keep nothing after you close them.
 
-## Android: run and build
+**Shipping:** sign and notarize with an Apple Developer ID ($99/year) so other people's Macs don't show a warning.
 
-1. Open the `android` folder in Android Studio (Ladybug or newer). It downloads Gradle and the SDK.
-2. Press **Run** to install on a phone or emulator (Android 8.0+).
-3. To publish: **Build → Generate Signed App Bundle** and upload the `.aab` to Google Play.
+## Android: install and build
 
-## Setting up the extras
+- **Install:** open the APK link above on your phone and allow installs from your browser when asked. Every push to `main` rebuilds it automatically.
+- **Tor mode:** install **Orbot** (the Tor Project's app) from Google Play, then turn on Tor mode in ⋮ → Shields, Tor & VPN.
+- **Build it yourself:** open `android/` in Android Studio and press Run.
 
-**Bruhza AI:** open Settings (the gear icon on Mac, ⋮ → Settings on Android). Paste an Anthropic API key from console.anthropic.com. The default model is `claude-sonnet-5-5`, and you can change it there. Each person uses their own key. Before a public launch, route requests through your own server so you don't ship a key inside the app.
+## Sync (passwords, collections, open tabs, send tab)
 
-**VPN:** Opera can offer a free VPN because it runs its own proxy servers. Bruhza has the switch and the routing built in, but it needs a server:
+Sync runs through a tiny server that only ever stores encrypted data. Set it up once (free Cloudflare account, about 5 minutes):
 
-- Paste a SOCKS5 or HTTP proxy address from any VPN provider that offers one (many do), e.g. `socks5://host:1080`. Bruhza then sends all browsing through it.
-- For a free, built-in VPN like Opera's, you need to run or rent proxy servers and fill in the address by default.
+```bash
+cd sync-server
+npx wrangler login
+npx wrangler kv namespace create BRUHZA   # paste the id into wrangler.toml
+npx wrangler deploy                       # prints your server address
+```
 
-The VPN covers browsing traffic only, not other apps.
+Then on each device, open **Sync** and enter that address and the **same passphrase**.
 
-## What's not built yet
+## Bruhza AI
 
-These are ideas for later versions:
+Paste an Anthropic API key in Settings. Before a public release, send AI requests through your own server so no key ships inside the app.
 
-- Bookmarks and history pages
-- Sync between Mac and Android
-- Brave Rewards-style crypto payments
-- Fingerprinting protection
-- Chrome extensions on Mac (Electron supports only some extension APIs)
-- A Windows build (`npm run dist:win` works, but it's untested)
+## VPN
+
+Paste a SOCKS5 or HTTP proxy address from your VPN provider. A free built-in VPN like Opera's means running your own proxy servers.

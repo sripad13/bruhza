@@ -2,7 +2,7 @@
   "name": "bruhza",
   "productName": "Bruhza",
   "version": "0.1.0",
-  "description": "Bruhza: a private, fast browser that mixes Brave Shields, Opera's sidebar and VPN, and Edge's vertical tabs and AI.",
+  "description": "Bruhza: a private, fast browser mixing the best of Chrome, Safari, Edge, Firefox, Brave, Vivaldi and Opera.",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -11,7 +11,9 @@
     "dist:linux": "electron-builder --linux"
   },
   "dependencies": {
-    "@ghostery/adblocker-electron": "^2.20.3"
+    "@ghostery/adblocker-electron": "^2.20.3",
+    "electron-chrome-extensions": "^4.10.0",
+    "electron-chrome-web-store": "^0.13.0"
   },
   "devDependencies": {
     "electron": "^45.7.0",
@@ -20,15 +22,54 @@
   "build": {
     "appId": "com.bruhza.browser",
     "productName": "Bruhza",
-    "directories": { "buildResources": "build" },
-    "files": ["main.js", "preload.js", "tab-preload.js", "ui/**/*", "package.json"],
-    "protocols": [{ "name": "Web page", "schemes": ["http", "https"] }],
+    "directories": {
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "tab-preload.js",
+      "features/**/*",
+      "ui/**/*",
+      "package.json"
+    ],
+    "protocols": [
+      {
+        "name": "Web page",
+        "schemes": [
+          "http",
+          "https"
+        ]
+      }
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.png",
-      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }, { "target": "zip", "arch": ["arm64", "x64"] }]
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
     },
-    "win": { "icon": "build/icon.png" },
-    "linux": { "icon": "build/icon.png", "target": ["AppImage"] }
+    "win": {
+      "icon": "build/icon.png"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "target": [
+        "AppImage"
+      ]
+    }
   }
 }

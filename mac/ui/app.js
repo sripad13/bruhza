@@ -1,21 +1,19 @@
-// Bruhza browser UI: toolbar, sidebar rail, vertical tabs and side panels.
+// Bruhza UI: tabs sidebar, toolbar and side panes.
 const $ = (s) => document.querySelector(s);
 const api = window.bruhza;
 let S = null;            // latest state from main
 let side = null;         // open side pane name, or null
 const chat = [];         // AI conversation [{role, content}]
+let pwCache = [];
 
-const ICON = {
-  close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
-  moon: '<svg viewBox="0 0 24 24"><path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/></svg>'
-};
+const ICON = { close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>' };
 const PALETTE = ['#D4F20A', '#B79CFF', '#5FE3B0', '#FF9A4D', '#6FB6FF', '#FF7AA8'];
 
 function el(tag, props = {}, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === 'class') n.className = v;
-    else if (k === 'html') n.innerHTML = v; // only used with constant icon markup
+    else if (k === 'html') n.innerHTML = v; // constant icon markup only
     else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
     else if (k === 'style') Object.assign(n.style, v);
     else n.setAttribute(k, v);
@@ -23,15 +21,22 @@ function el(tag, props = {}, ...kids) {
   for (const k of kids) if (k != null) n.append(k);
   return n;
 }
+const ago = (ts) => {
+  if (!ts) return 'never';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+};
 
-// ---------- layout: tell main where to draw the web page and the web panel ----------
+// ---------- layout: tell main where to draw pages and the web panel ----------
 function rectOf(node) {
   const r = node.getBoundingClientRect();
   return { x: Math.round(r.x), y: Math.round(r.y), width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)) };
 }
 function sendLayout() {
-  const slot = $('#webpanel-slot');
-  api.send('layout', { view: rectOf($('#viewport')), panel: $('#webpanel').hidden ? null : rectOf(slot) });
+  api.send('layout', { view: rectOf($('#viewport')), panel: $('#webpanel').hidden ? null : rectOf($('#webpanel-slot')) });
 }
 new ResizeObserver(sendLayout).observe($('#viewport'));
 new ResizeObserver(sendLayout).observe($('#webpanel-slot'));
@@ -41,108 +46,164 @@ window.addEventListener('resize', sendLayout);
 function render() {
   if (!S) return;
   const a = S.active || {};
-  const ws = S.workspaces.find(w => w.id === S.activeWs) || S.workspaces[0];
+  const container = S.containers.find(c => c.id === a.container);
 
   // toolbar
   $('#back').disabled = !a.canBack;
   $('#forward').disabled = !a.canForward;
-  $('#reload').setAttribute('aria-label', a.loading ? 'Stop' : 'Reload');
   if (document.activeElement !== $('#address')) $('#address').value = a.url || '';
-  $('#lock').classList.toggle('insecure', !a.secure);
-  $('#shield-count').textContent = S.shields.enabled ? (a.blocked || 0) : 'Off';
-  $('#shield-btn').classList.toggle('off', !S.shields.enabled || S.shields.siteAllowed);
+  const badge = $('#badge');
+  badge.hidden = !a.tor && !container;
+  if (a.tor) { badge.textContent = 'Tor'; badge.style.cssText = 'color:#0A0A0B;background:var(--tor)'; }
+  else if (container) { badge.textContent = container.name; badge.style.cssText = `color:#0A0A0B;background:${container.color}`; }
+  const siteOff = !S.shields.enabled || S.shields.siteAllowed;
+  $('#shield-count').textContent = siteOff ? 'Off' : (a.blocked || 0);
+  $('#shield-btn').classList.toggle('off', siteOff);
   $('#shield-btn').setAttribute('aria-label', `Shields: ${a.blocked || 0} blocked on this page`);
-  const vpnOn = S.vpn.enabled && S.vpn.proxy;
-  $('#vpn-pill').textContent = vpnOn ? 'VPN on' : 'VPN off';
-  $('#vpn-pill').classList.toggle('on', !!vpnOn);
+  const vpnOn = !!(S.vpn.enabled && S.vpn.proxy);
+  $('#vpn-dot').classList.toggle('on', vpnOn);
+  $('#vpn-dot').title = vpnOn ? 'VPN on' : 'VPN off';
+  $('#untile').hidden = !S.tiles.length;
+  const ext = $('#ext-actions');
+  if (a.wcId) ext.setAttribute('tab', String(a.wcId)); else ext.removeAttribute('tab');
 
-  // rail: workspaces
+  // tiled view outline around the focused tile
+  const tile = S.tiles.find(t => t.id === S.activeId);
+  const outline = $('#tile-outline');
+  outline.hidden = !tile;
+  if (tile) Object.assign(outline.style, { left: `${tile.x - 3}px`, top: `${tile.y - 3}px`, width: `${tile.width + 6}px`, height: `${tile.height + 6}px` });
+
+  // save-password prompt
+  $('#notice').hidden = !S.notice;
+  if (S.notice) {
+    const host = S.notice.origin.replace(/^https?:\/\//, '');
+    $('#notice-text').textContent = `Save the password${S.notice.username ? ` for ${S.notice.username}` : ''} on ${host}?`;
+  }
+
+  // workspaces
   const wl = $('#ws-list'); wl.replaceChildren();
-  for (const w of S.workspaces) {
-    const b = el('button', { class: 'rail-btn ws' + (w.id === S.activeWs ? ' active' : ''), 'aria-label': `${w.name} workspace`, title: w.name, onclick: () => api.send('ws:switch', w.id) }, w.name[0].toUpperCase());
-    b.style.color = w.color;
-    wl.append(b);
-  }
-  // rail: messenger/web panels
+  for (const w of S.workspaces) wl.append(el('button', { class: 'ws' + (w.id === S.activeWs ? ' on' : ''), onclick: () => api.send('ws:switch', w.id) }, w.name));
+
+  // sidebar apps: messengers, mail, music
   const pl = $('#panel-list'); pl.replaceChildren();
-  for (const p of S.panels) {
-    pl.append(el('button', { class: 'rail-btn' + (S.activePanel === p.id ? ' active' : ''), 'aria-label': p.name, title: p.name, onclick: () => api.send('panel:toggle', p.id) }, p.name[0]));
-  }
+  for (const p of S.panels) pl.append(el('button', { class: 'app-btn' + (S.activePanel === p.id ? ' on' : ''), title: p.name, onclick: () => api.send('panel:toggle', p.id) }, p.name));
   const panel = S.panels.find(p => p.id === S.activePanel);
-  const wasHidden = $('#webpanel').hidden;
   $('#webpanel').hidden = !panel;
   $('#webpanel-title').textContent = panel ? panel.name : '';
-  if (wasHidden !== $('#webpanel').hidden) requestAnimationFrame(sendLayout);
 
   // vertical tabs
-  $('#ws-name').textContent = ws.name;
   const q = $('#tab-search').value.trim().toLowerCase();
   const mine = S.tabs.filter(t => t.ws === S.activeWs);
-  $('#tab-count').textContent = `${mine.length} tab${mine.length === 1 ? '' : 's'}`;
   const visible = mine.filter(t => !q || t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q));
-  const key = JSON.stringify([S.activeId, visible.map(t => [t.id, t.title, t.favicon, t.loading, t.asleep])]);
+  const tiled = new Set(S.tiles.map(t => t.id));
+  const key = JSON.stringify([S.activeId, [...tiled], visible.map(t => [t.id, t.title, t.favicon, t.loading, t.asleep, t.container, t.tor])]);
   const list = $('#tab-list');
   if (list.dataset.key !== key) {
-  list.dataset.key = key; list.replaceChildren();
-  for (const t of visible) {
-    const fav = t.loading ? el('span', { class: 'spin' })
-      : t.favicon ? el('img', { class: 'fav', src: t.favicon, alt: '' }) : el('span', { class: 'fav' });
-    if (fav.tagName === 'IMG') fav.addEventListener('error', () => fav.replaceWith(el('span', { class: 'fav' })));
-    const row = el('div', {
-      class: 'tab' + (t.id === S.activeId ? ' active' : '') + (t.asleep ? ' asleep' : ''),
-      title: `${t.title}\n${t.url}`,
-      onclick: () => api.send('tab:activate', t.id),
-      onauxclick: (e) => { if (e.button === 1) api.send('tab:close', t.id); }
-    }, fav, el('span', { class: 'title' }, t.title || t.url),
-      t.asleep ? el('span', { class: 'zz', title: 'Sleeping', html: ICON.moon }) : null,
-      el('button', { class: 'close', 'aria-label': `Close ${t.title}`, html: ICON.close, onclick: (e) => { e.stopPropagation(); api.send('tab:close', t.id); } }));
-    list.append(row);
+    list.dataset.key = key;
+    list.replaceChildren();
+    for (const t of visible) {
+      const c = S.containers.find(x => x.id === t.container);
+      const fav = t.loading ? el('span', { class: 'spin' })
+        : t.favicon ? el('img', { class: 'fav', src: t.favicon, alt: '' }) : el('span', { class: 'fav' });
+      if (fav.tagName === 'IMG') fav.addEventListener('error', () => fav.replaceWith(el('span', { class: 'fav' })));
+      const tag = t.tor ? el('span', { class: 'tag', style: { color: 'var(--tor)' } }, 'Tor')
+        : tiled.has(t.id) ? el('span', { class: 'tag', style: { color: 'var(--lime)' } }, 'Tiled') : null;
+      const row = el('div', {
+        class: 'tab' + (t.id === S.activeId ? ' active' : '') + (t.asleep && t.id !== S.activeId ? ' asleep' : ''),
+        title: `${t.title}\n${t.url}${c ? `\nContainer: ${c.name}` : ''}${t.asleep ? '\nSleeping' : ''}\n⌘-click to tile with the current tab · right-click for containers and Send to device`,
+        onclick: (e) => api.send(e.metaKey || e.shiftKey ? 'tab:tile' : 'tab:activate', t.id),
+        oncontextmenu: (e) => { e.preventDefault(); api.send('tab:menu', t.id); },
+        onauxclick: (e) => { if (e.button === 1) api.send('tab:close', t.id); }
+      }, fav, el('span', { class: 'title' }, t.title || t.url), tag,
+        el('button', { class: 'close', 'aria-label': `Close ${t.title}`, html: ICON.close, onclick: (e) => { e.stopPropagation(); api.send('tab:close', t.id); } }));
+      if (c) row.style.borderLeftColor = c.color;
+      if (t.tor) row.style.borderLeftColor = 'var(--tor)';
+      list.append(row);
+    }
   }
-  }
-
   renderSide();
 }
 
 function renderSide() {
   $('#side').hidden = !side;
-  document.querySelectorAll('.side-tabs button').forEach(b => b.classList.toggle('on', b.dataset.side === side));
+  document.querySelectorAll('[data-side]').forEach(b => b.classList.toggle('on', b.dataset.side === side));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === side));
   if (!S) return;
   const a = S.active || {};
 
-  // shields
+  // shields + tor
   $('#sh-page').textContent = a.blocked || 0;
   $('#sh-global').setAttribute('aria-checked', S.shields.enabled);
   $('#sh-host').textContent = a.host ? `Shields on ${a.host}` : 'This site';
-  $('#sh-site').setAttribute('aria-checked', !S.shields.siteAllowed);
   $('#sh-site').closest('.row').hidden = !a.host;
+  $('#sh-site').setAttribute('aria-checked', !S.shields.siteAllowed);
   $('#sh-today').textContent = S.shields.today.toLocaleString();
   $('#sh-total').textContent = S.shields.total.toLocaleString();
-  if (!S.shields.ready) $('#sh-status').textContent = 'Downloading filter lists… (needs internet the first time)';
-  else $('#sh-status').textContent = "Blocks ads, trackers and annoyances using EasyList, EasyPrivacy and Ghostery's lists.";
+  $('#sh-status').textContent = S.shields.ready ? "Blocks ads, trackers and annoyances using EasyList, EasyPrivacy and Ghostery's lists."
+    : 'Downloading filter lists… (needs internet the first time)';
+  $('#tor-help').textContent = !S.tor.installed
+    ? 'Tor tabs need Tor installed once. In Terminal: brew install tor'
+    : S.tor.progress > 0 && S.tor.progress < 100 ? `Connecting to Tor… ${S.tor.progress}%`
+    : 'Tor tabs hide your location by routing through the Tor network. Nothing from them is saved.';
 
   // vpn
   $('#vpn-switch').setAttribute('aria-checked', !!S.vpn.enabled);
   if (document.activeElement !== $('#vpn-proxy')) $('#vpn-proxy').value = S.vpn.proxy || '';
 
+  // feeds
+  $('#feed-status').textContent = S.feedStatus || (S.feeds.length ? '' : 'Add a news site or blog to follow its new posts here.');
+  const fl = $('#feed-list');
+  const fkey = JSON.stringify(S.feedItems.map(i => [i.link, i.read]));
+  if (fl.dataset.key !== fkey) {
+    fl.dataset.key = fkey;
+    fl.replaceChildren(...S.feedItems.map(i => el('div', { class: 'list-item' + (i.read ? ' read' : '') },
+      el('div', { class: 'main', onclick: () => api.send('feed:open', i.link) },
+        el('div', { class: 't' }, i.title), el('div', { class: 's' }, `${i.feed} · ${ago(i.date)}`)))));
+  }
+  $('#feed-manage').replaceChildren(...S.feeds.map(f => el('div', { class: 'list-item' },
+    el('div', { class: 'main' }, el('div', { class: 't' }, f.title || f.url), el('div', { class: 's' }, f.url)),
+    el('button', { class: 'act', onclick: () => api.send('feed:remove', f.url) }, 'Remove'))));
+
+  // passwords count changes → refresh list
+  if (side === 'passwords' && $('#pw-list').dataset.count !== String(S.passwordsCount)) loadPasswords();
+
   // collections
-  const names = $('#col-names'); names.replaceChildren(...S.collections.map(c => el('option', { value: c.name })));
+  $('#col-names').replaceChildren(...S.collections.map(c => el('option', { value: c.name })));
   const cl = $('#col-list'); cl.replaceChildren();
   if (!S.collections.length) cl.append(el('p', { class: 'muted small' }, 'Nothing saved yet. Type a name like "Trip to Goa" and save the page you are on.'));
   for (const c of S.collections) {
     const box = el('div', { class: 'col' }, el('h4', {}, `${c.name} · ${c.items.length}`));
     for (const i of c.items) {
-      box.append(el('div', { class: 'col-item' },
-        el('a', { href: '#', title: i.url, onclick: (e) => { e.preventDefault(); api.send('tab:new', i.url); } }, i.title || i.url),
-        el('button', { class: 'icon', 'aria-label': `Remove ${i.title}`, html: ICON.close, onclick: () => api.send('collection:remove', { name: c.name, url: i.url }) })));
+      box.append(el('div', { class: 'list-item' },
+        el('div', { class: 'main', title: i.url, onclick: () => api.send('tab:new', i.url) }, el('div', { class: 't' }, i.title || i.url)),
+        el('button', { class: 'act', onclick: () => api.send('collection:remove', { name: c.name, url: i.url }) }, 'Remove')));
     }
     cl.append(box);
+  }
+
+  // sync + devices
+  $('#sync-off').hidden = S.sync.enabled;
+  $('#sync-on-view').hidden = !S.sync.enabled;
+  if (document.activeElement !== $('#sync-server')) $('#sync-server').value = S.sync.server || '';
+  if (document.activeElement !== $('#sync-name')) $('#sync-name').value = S.sync.deviceName || '';
+  $('#sync-status').textContent = S.sync.busy ? 'Syncing…'
+    : S.sync.error ? `Sync problem: ${S.sync.error}` : `Synced ${ago(S.sync.lastSync)} as "${S.sync.deviceName}".`;
+  const dv = $('#devices'); dv.replaceChildren();
+  if (S.sync.enabled && !S.sync.devices.length) dv.append(el('p', { class: 'muted small' }, 'Turn on sync with the same server and passphrase on your phone to see its tabs here.'));
+  for (const d of S.sync.devices) {
+    const box = el('div', { class: 'dev' }, el('h4', {}, `${d.name} · ${d.platform === 'android' ? 'Android' : 'Mac'} · ${ago(d.seen)}`));
+    for (const t of d.tabs.slice(0, 30)) {
+      box.append(el('div', { class: 'list-item' }, el('div', { class: 'main', title: t.url, onclick: () => api.send('tab:new', t.url) },
+        el('div', { class: 't' }, t.title || t.url), el('div', { class: 's' }, t.url))));
+    }
+    dv.append(box);
   }
 
   // settings
   if (document.activeElement !== $('#set-model')) $('#set-model').value = S.ai.model;
   $('#set-search').value = S.search;
   if (document.activeElement !== $('#set-sleep')) $('#set-sleep').value = S.sleepMinutes;
+  $('#set-battery').checked = S.batterySaver;
   $('#set-key').placeholder = S.ai.ready ? 'Key saved. Paste a new one to replace it' : 'sk-ant-…';
   const wm = $('#ws-rows'); wm.replaceChildren();
   for (const w of S.workspaces) {
@@ -152,13 +213,34 @@ function renderSide() {
   }
 }
 
+async function loadPasswords() {
+  pwCache = await api.invoke('pw:list') || [];
+  $('#pw-list').dataset.count = String(S?.passwordsCount ?? pwCache.length);
+  renderPasswords();
+}
+function renderPasswords() {
+  const q = $('#pw-search').value.trim().toLowerCase();
+  const list = $('#pw-list');
+  const items = pwCache.filter(p => !q || p.origin.toLowerCase().includes(q) || p.username.toLowerCase().includes(q));
+  list.replaceChildren();
+  if (!pwCache.length) list.append(el('p', { class: 'muted small' }, 'No saved passwords yet.'));
+  for (const p of items) {
+    const secret = el('div', { class: 's' }, p.username || '(no username)');
+    list.append(el('div', { class: 'list-item' },
+      el('div', { class: 'main' }, el('div', { class: 't' }, p.origin.replace(/^https?:\/\//, '')), secret),
+      el('button', { class: 'act', onclick: async () => { secret.textContent = `${p.username} · ${await api.invoke('pw:reveal', p.id)}`; } }, 'Show'),
+      el('button', { class: 'act', onclick: async () => { if (await api.invoke('pw:copy', p.id)) $('#pw-status').textContent = 'Copied. The clipboard clears in 1 minute.'; } }, 'Copy'),
+      el('button', { class: 'act', onclick: () => api.send('pw:remove', p.id) }, 'Delete')));
+  }
+}
+
 function openSide(name) {
   side = side === name ? null : name;
-  api.send('side', side);
   renderSide();
   requestAnimationFrame(sendLayout);
   if (side === 'ai') setTimeout(() => $('#chat-input').focus(), 0);
   if (side === 'collections') setTimeout(() => $('#col-name').focus(), 0);
+  if (side === 'passwords') loadPasswords();
 }
 
 // ---------- AI chat ----------
@@ -188,15 +270,18 @@ $('#back').onclick = () => api.send('nav', 'back');
 $('#forward').onclick = () => api.send('nav', 'forward');
 $('#reload').onclick = () => api.send('nav', S?.active?.loading ? 'stop' : 'reload');
 $('#new-tab').onclick = () => { api.send('tab:new'); setTimeout(() => $('#address').focus(), 50); };
+$('#new-tab-menu').onclick = () => api.send('newtab:menu');
 $('#tab-search').addEventListener('input', render);
 $('#ai-btn').onclick = () => openSide('ai');
 $('#shield-btn').onclick = () => openSide('shields');
-$('#vpn-pill').onclick = () => openSide('vpn');
-$('#open-collections').onclick = () => openSide('collections');
-$('#open-settings').onclick = () => openSide('settings');
-$('#ws-add').onclick = () => { if (side !== 'settings') openSide('settings'); setTimeout(() => $('#ws-new')?.focus(), 0); };
+$('#vpn-dot').onclick = () => openSide('vpn');
+$('#untile').onclick = () => api.send('tab:untile');
 $('#webpanel-close').onclick = () => api.send('panel:toggle', null);
-document.querySelectorAll('.side-tabs button').forEach(b => b.onclick = () => openSide(b.dataset.side));
+document.querySelectorAll('[data-side]').forEach(b => b.onclick = () => openSide(b.dataset.side));
+
+$('#notice-save').onclick = () => api.send('notice:answer', { id: S.notice.id, action: 'save' });
+$('#notice-never').onclick = () => api.send('notice:answer', { id: S.notice.id, action: 'never' });
+$('#notice-close').onclick = () => api.send('notice:answer', { id: S.notice.id, action: 'dismiss' });
 
 $('#chat-form').addEventListener('submit', (e) => { e.preventDefault(); const v = $('#chat-input').value; $('#chat-input').value = ''; ask(v); });
 $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chat-form').requestSubmit(); } });
@@ -204,25 +289,45 @@ document.querySelectorAll('.chip').forEach(c => c.onclick = () => ask(c.dataset.
 
 $('#sh-global').onclick = () => api.send('shields:toggle');
 $('#sh-site').onclick = () => api.send('shields:site');
+$('#tor-new').onclick = () => api.send('tab:new', { tor: true });
 $('#vpn-switch').onclick = () => {
   const proxy = $('#vpn-proxy').value.trim();
   if (!S.vpn.enabled && !proxy) { $('#vpn-proxy').focus(); $('#vpn-proxy').placeholder = 'Add your VPN server first'; return; }
   api.send('vpn:set', { enabled: !S.vpn.enabled, proxy });
 };
 $('#vpn-save').onclick = () => api.send('vpn:set', { enabled: S.vpn.enabled, proxy: $('#vpn-proxy').value.trim() });
+
+$('#feed-form').addEventListener('submit', (e) => { e.preventDefault(); const v = $('#feed-url').value.trim(); if (v) { api.send('feed:add', v); $('#feed-url').value = ''; } });
+$('#feed-this').onclick = () => api.send('feed:add', '');
+$('#feed-refresh').onclick = () => api.send('feed:refresh');
+
+$('#pw-search').addEventListener('input', renderPasswords);
+$('#pw-gen').onclick = async () => { const pw = await api.invoke('pw:generate'); $('#pw-status').textContent = `${pw} (copied)`; };
+
 $('#col-form').addEventListener('submit', (e) => { e.preventDefault(); api.send('collection:add', $('#col-name').value || 'Saved'); $('#col-name').value = ''; });
+
+$('#sync-on').onclick = () => {
+  const server = $('#sync-server').value.trim(), passphrase = $('#sync-pass').value;
+  if (!server || passphrase.length < 8) { $('#sync-server').focus(); $('#sync-pass').placeholder = 'At least 8 characters'; return; }
+  api.send('sync:set', { server, passphrase, deviceName: $('#sync-name').value });
+  $('#sync-pass').value = '';
+};
+$('#sync-now').onclick = () => api.send('sync:now');
+$('#sync-stop').onclick = () => api.send('sync:off');
+
+$('#ws-form').addEventListener('submit', (e) => {
+  e.preventDefault(); const name = $('#ws-new').value.trim(); if (!name) return;
+  api.send('ws:add', { name, color: PALETTE[S.workspaces.length % PALETTE.length] }); $('#ws-new').value = '';
+});
 $('#set-save').onclick = () => {
-  const s = { model: $('#set-model').value, search: $('#set-search').value, sleepMinutes: Number($('#set-sleep').value) };
+  const s = { model: $('#set-model').value, search: $('#set-search').value, sleepMinutes: Number($('#set-sleep').value), batterySaver: $('#set-battery').checked };
   if ($('#set-key').value.trim()) s.key = $('#set-key').value.trim();
   api.send('settings', s);
   $('#set-key').value = '';
   $('#set-status').textContent = 'Saved.';
   setTimeout(() => { $('#set-status').textContent = ''; }, 2000);
 };
-$('#ws-form').addEventListener('submit', (e) => {
-  e.preventDefault(); const name = $('#ws-new').value.trim(); if (!name) return;
-  api.send('ws:add', { name, color: PALETTE[S.workspaces.length % PALETTE.length] }); $('#ws-new').value = '';
-});
+$('#open-store').onclick = () => api.send('open-store');
 $('#set-default').onclick = () => { api.send('default-browser'); $('#set-status').textContent = 'macOS will ask you to confirm Bruhza as your default browser.'; };
 
 api.on('state', (s) => { S = s; render(); });

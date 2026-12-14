@@ -2,53 +2,64 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data:; style-src 'self'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: http: data: crx: bruhza:; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>Bruhza</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app">
-  <header id="top">
-    <div class="lights-space"></div>
-    <button class="icon" id="back" aria-label="Back" title="Back (⌘[)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
-    <button class="icon" id="forward" aria-label="Forward" title="Forward (⌘])"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
-    <button class="icon" id="reload" aria-label="Reload" title="Reload (⌘R)"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg></button>
-    <form id="omnibox">
-      <span id="lock" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
-      <label class="sr" for="address">Address</label>
-      <input id="address" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
-      <button type="button" id="vpn-pill" class="pill">VPN off</button>
-      <button type="button" id="shield-btn" class="pill shield" aria-label="Shields"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="shield-count">0</span></button>
-    </form>
-    <button id="ai-btn" class="primary"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>Ask Bruhza</button>
-  </header>
-
   <div id="body">
-    <nav id="rail" aria-label="Sidebar">
-      <img src="assets/logo.png" alt="Bruhza" class="rail-logo">
-      <div id="ws-list"></div>
-      <button class="rail-btn add" id="ws-add" aria-label="Add workspace" title="Add workspace">+</button>
-      <div class="rail-sep"></div>
-      <div id="panel-list"></div>
+    <aside id="tabs" aria-label="Tabs">
+      <div class="lights-space"></div>
+      <nav id="ws-list" aria-label="Workspaces"></nav>
+      <label class="search"><span class="sr">Search tabs</span><input id="tab-search" placeholder="Search tabs"></label>
+      <div id="tab-list"></div>
+      <div class="newtab-row">
+        <button id="new-tab" class="ghost-row">+ New tab</button>
+        <button id="new-tab-menu" class="icon" aria-label="More new tab options" title="Tor tab or container tab"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+      </div>
       <div class="grow"></div>
-      <button class="rail-btn" id="open-collections" aria-label="Collections" title="Collections (⌘D)"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
-      <button class="rail-btn" id="open-settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg></button>
-    </nav>
+      <div id="panel-list" aria-label="Sidebar apps"></div>
+      <div class="tools">
+        <button class="icon" data-side="feeds" aria-label="Feeds" title="Feeds (⌥⌘R)"><svg viewBox="0 0 24 24"><path d="M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1.4"/></svg></button>
+        <button class="icon" data-side="passwords" aria-label="Passwords" title="Passwords (⌥⌘P)"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg></button>
+        <button class="icon" data-side="collections" aria-label="Collections" title="Collections (⌘D)"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
+        <button class="icon" data-side="sync" aria-label="Sync and devices" title="Sync and devices"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></svg></button>
+        <span class="grow"></span>
+        <button class="icon" data-side="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
+      </div>
+    </aside>
 
     <div id="webpanel" hidden><div class="webpanel-head"><span id="webpanel-title"></span><button class="icon" id="webpanel-close" aria-label="Close panel"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div><div id="webpanel-slot"></div></div>
 
-    <aside id="tabs" aria-label="Tabs">
-      <div class="tabs-head"><span id="ws-name">Work</span><span id="tab-count" class="muted"></span></div>
-      <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><span class="sr">Search tabs</span><input id="tab-search" placeholder="Search tabs"></label>
-      <div id="tab-list"></div>
-      <button id="new-tab" class="ghost">+ New tab</button>
-    </aside>
-
-    <main id="viewport"></main>
+    <div id="center">
+      <header id="top">
+        <button class="icon" id="back" aria-label="Back" title="Back (⌘[)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button class="icon" id="forward" aria-label="Forward" title="Forward (⌘])"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+        <button class="icon" id="reload" aria-label="Reload" title="Reload (⌘R)"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg></button>
+        <form id="omnibox">
+          <span id="badge" hidden></span>
+          <label class="sr" for="address">Address</label>
+          <input id="address" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+          <button type="button" id="vpn-dot" aria-label="VPN" title="VPN"></button>
+          <button type="button" id="shield-btn" class="shield" aria-label="Shields"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg><span id="shield-count">0</span></button>
+        </form>
+        <button id="untile" class="pill-btn" hidden>Untile</button>
+        <browser-action-list id="ext-actions" alignment="bottom right"></browser-action-list>
+        <button class="icon" id="ai-btn" aria-label="Ask Bruhza AI" title="Ask Bruhza AI (⌘K)"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg></button>
+      </header>
+      <div id="notice" hidden>
+        <span id="notice-text"></span>
+        <button id="notice-save" class="primary small">Save password</button>
+        <button id="notice-never" class="ghost small">Never for this site</button>
+        <button id="notice-close" class="icon" aria-label="Not now"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <main id="viewport"></main>
+    </div>
 
     <aside id="side" hidden>
       <div class="side-tabs" role="tablist">
-        <button data-side="ai">AI</button><button data-side="shields">Shields</button><button data-side="vpn">VPN</button><button data-side="collections">Collections</button><button data-side="settings">Settings</button>
+        <button data-side="ai">AI</button><button data-side="shields">Shields</button><button data-side="vpn">VPN</button><button data-side="feeds">Feeds</button><button data-side="passwords">Passwords</button><button data-side="collections">Collections</button><button data-side="sync">Sync</button><button data-side="settings">Settings</button>
       </div>
 
       <section data-pane="ai" class="pane">
@@ -67,11 +78,13 @@
       </section>
 
       <section data-pane="shields" class="pane">
-        <div class="big-row"><span class="big shield-c" id="sh-page">0</span><span>blocked on this page</span></div>
+        <div><span class="big" id="sh-page">0</span><div class="muted">blocked on this page</div></div>
         <div class="row"><span>Shields (all sites)</span><button class="switch" id="sh-global" role="switch" aria-checked="true" aria-label="Shields for all sites"><i></i></button></div>
         <div class="row"><span id="sh-host">This site</span><button class="switch" id="sh-site" role="switch" aria-checked="true" aria-label="Shields for this site"><i></i></button></div>
-        <div class="stats"><div><b id="sh-today">0</b><span>blocked today</span></div><div><b id="sh-total">0</b><span>blocked all time</span></div></div>
-        <p class="muted small" id="sh-status">Blocks ads, trackers and annoyances using EasyList, EasyPrivacy and Ghostery's lists.</p>
+        <p class="muted small"><span id="sh-today">0</span> blocked today · <span id="sh-total">0</span> all time</p>
+        <p class="muted small" id="sh-status"></p>
+        <button class="ghost" id="tor-new">New Tor tab (⇧⌘N)</button>
+        <p class="muted small" id="tor-help">Tor tabs hide your location by routing through the Tor network. Nothing from them is saved.</p>
       </section>
 
       <section data-pane="vpn" class="pane">
@@ -81,9 +94,40 @@
         <p class="muted small">Bruhza sends all browsing through this server when VPN is on. Paste the SOCKS5 or HTTP proxy address from your VPN provider.</p>
       </section>
 
+      <section data-pane="feeds" class="pane">
+        <form id="feed-form" class="inline"><label class="sr" for="feed-url">Feed or site address</label><input id="feed-url" placeholder="Feed or site address"><button class="primary">Add</button></form>
+        <div class="inline"><button class="ghost" id="feed-this">Add this site</button><button class="ghost" id="feed-refresh">Refresh</button></div>
+        <p class="muted small" id="feed-status"></p>
+        <div id="feed-list"></div>
+        <details class="small muted"><summary>Manage feeds</summary><div id="feed-manage"></div></details>
+      </section>
+
+      <section data-pane="passwords" class="pane">
+        <label class="search"><span class="sr">Search passwords</span><input id="pw-search" placeholder="Search passwords"></label>
+        <div id="pw-list"></div>
+        <button class="ghost" id="pw-gen">Generate a strong password</button>
+        <p class="muted small" id="pw-status">Bruhza offers to save passwords when you sign in and fills them when you click a login field. They're encrypted with your Mac's keychain.</p>
+      </section>
+
       <section data-pane="collections" class="pane">
         <form id="col-form" class="inline"><label class="sr" for="col-name">Collection name</label><input id="col-name" placeholder="Collection name" list="col-names"><datalist id="col-names"></datalist><button class="primary">Save page</button></form>
         <div id="col-list"></div>
+      </section>
+
+      <section data-pane="sync" class="pane">
+        <div id="sync-off">
+          <p class="small">Sync passwords, collections and open tabs between your Mac and phone, and send tabs between them. Everything is encrypted on your devices with your passphrase.</p>
+          <label class="field">Sync server<input id="sync-server" placeholder="https://bruhza-sync.you.workers.dev"></label>
+          <label class="field">Passphrase (same on every device)<input id="sync-pass" type="password" autocomplete="new-password"></label>
+          <label class="field">This device's name<input id="sync-name"></label>
+          <button class="primary" id="sync-on">Turn on sync</button>
+          <p class="muted small">Set up the free sync server once: see sync-server/README.md in the Bruhza project.</p>
+        </div>
+        <div id="sync-on-view">
+          <p class="small" id="sync-status"></p>
+          <div class="inline"><button class="ghost" id="sync-now">Sync now</button><button class="ghost" id="sync-stop">Turn off</button></div>
+          <div id="devices"></div>
+        </div>
       </section>
 
       <section data-pane="settings" class="pane">
@@ -91,13 +135,16 @@
         <label class="field">AI model<input id="set-model"></label>
         <label class="field">Search engine<select id="set-search"><option value="brave">Brave Search</option><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option></select></label>
         <label class="field">Put idle tabs to sleep after (minutes)<input id="set-sleep" type="number" min="1" max="600"></label>
+        <label class="check"><input type="checkbox" id="set-battery"> Battery saver: sleep tabs after 5 minutes on battery</label>
         <button class="primary" id="set-save">Save settings</button>
+        <button class="ghost" id="open-store">Get extensions from the Chrome Web Store</button>
         <button class="ghost" id="set-default">Make Bruhza my default browser</button>
         <div class="field">Workspaces<div id="ws-rows"></div><form class="inline" id="ws-form"><input id="ws-new" placeholder="New workspace name" aria-label="New workspace name"><button class="ghost">Add</button></form></div>
         <p class="muted small" id="set-status"></p>
       </section>
     </aside>
   </div>
+  <div id="tile-outline" hidden></div>
 </div>
 <script src="app.js"></script>
 </body>

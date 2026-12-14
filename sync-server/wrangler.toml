@@ -1,0 +1,9 @@
+name = "bruhza-sync"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Create the storage once with:  npx wrangler kv namespace create BRUHZA
+# then paste the id it prints below.
+[[kv_namespaces]]
+binding = "BRUHZA"
+id = "PASTE_YOUR_KV_NAMESPACE_ID_HERE"

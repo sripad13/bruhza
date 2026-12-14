@@ -10,7 +10,9 @@ import java.util.Locale
 data class Workspace(val id: String, val name: String, val color: Int)
 data class Dial(val name: String, val url: String)
 data class SavedItem(val title: String, val url: String)
-data class SavedTab(val url: String, val title: String, val ws: String)
+data class SavedTab(val url: String, val title: String, val ws: String, val container: String? = null)
+data class TabCollection(val name: String, val items: MutableList<SavedItem>, var updated: Long = 0, var deleted: Boolean = false)
+data class Feed(val url: String, val title: String)
 
 /** Everything Bruhza remembers between launches, kept in private SharedPreferences. */
 class Store(ctx: Context) {
@@ -46,6 +48,48 @@ class Store(ctx: Context) {
     var activeWs: String
         get() = p.getString("activeWs", "w")!!
         set(v) = p.edit().putString("activeWs", v).apply()
+    var batterySaver: Boolean
+        get() = p.getBoolean("batterySaver", true)
+        set(v) = p.edit().putBoolean("batterySaver", v).apply()
+    var torMode: Boolean
+        get() = p.getBoolean("torMode", false)
+        set(v) = p.edit().putBoolean("torMode", v).apply()
+    var syncOn: Boolean
+        get() = p.getBoolean("syncOn", false)
+        set(v) = p.edit().putBoolean("syncOn", v).apply()
+    var syncServer: String
+        get() = p.getString("syncServer", "")!!
+        set(v) = p.edit().putString("syncServer", v).apply()
+    var syncPass: String
+        get() = p.getString("syncPass", "")!!
+        set(v) = p.edit().putString("syncPass", v).apply()
+    var deviceName: String
+        get() = p.getString("deviceName", "")!!
+        set(v) = p.edit().putString("deviceName", v).apply()
+    val deviceId: String
+        get() = p.getString("deviceId", null) ?: java.util.UUID.randomUUID().toString().also { p.edit().putString("deviceId", it).apply() }
+    var lastSync: Long
+        get() = p.getLong("lastSync", 0)
+        set(v) = p.edit().putLong("lastSync", v).apply()
+    var syncError: String
+        get() = p.getString("syncError", "")!!
+        set(v) = p.edit().putString("syncError", v).apply()
+    var devicesJson: String
+        get() = p.getString("devices", "[]")!!
+        set(v) = p.edit().putString("devices", v).apply()
+    var feedRead: Set<String>
+        get() = p.getStringSet("feedRead", emptySet())!!.toSet()
+        set(v) = p.edit().putStringSet("feedRead", v.toList().takeLast(1000).toSet()).apply()
+
+    fun feeds(): MutableList<Feed> {
+        val a = JSONArray(p.getString("feeds", "[]")!!)
+        return MutableList(a.length()) { a.getJSONObject(it).let { o -> Feed(o.getString("url"), o.optString("title")) } }
+    }
+    fun saveFeeds(list: List<Feed>) {
+        val a = JSONArray(); list.forEach { a.put(JSONObject().put("url", it.url).put("title", it.title)) }
+        p.edit().putString("feeds", a.toString()).apply()
+    }
+
     var activeIndex: Int
         get() = p.getInt("activeIndex", -1)
         set(v) = p.edit().putInt("activeIndex", v).apply()
@@ -88,30 +132,37 @@ class Store(ctx: Context) {
         p.edit().putString("dials", a.toString()).apply()
     }
 
-    fun collections(): LinkedHashMap<String, MutableList<SavedItem>> {
-        val out = LinkedHashMap<String, MutableList<SavedItem>>()
+    /** Collections. Each keeps an `updated` time so sync can pick the newest version. */
+    fun collections(): MutableList<TabCollection> {
         val o = JSONObject(p.getString("collections", "{}")!!)
+        val out = mutableListOf<TabCollection>()
         for (k in o.keys()) {
-            val a = o.getJSONArray(k)
-            out[k] = MutableList(a.length()) { a.getJSONObject(it).let { i -> SavedItem(i.getString("title"), i.getString("url")) } }
+            val v = o.get(k)
+            val (arr, updated, deleted) = if (v is JSONArray) Triple(v, 0L, false)
+                else (v as JSONObject).let { Triple(it.optJSONArray("items") ?: JSONArray(), it.optLong("updated"), it.optBoolean("deleted")) }
+            out += TabCollection(k, MutableList(arr.length()) { arr.getJSONObject(it).let { i -> SavedItem(i.optString("title"), i.getString("url")) } }, updated, deleted)
         }
         return out
     }
-    fun saveCollections(map: Map<String, List<SavedItem>>) {
+    fun collectionsJson(list: List<TabCollection>): JSONObject {
         val o = JSONObject()
-        for ((k, list) in map) {
-            val a = JSONArray(); list.forEach { a.put(JSONObject().put("title", it.title).put("url", it.url)) }
-            o.put(k, a)
+        for (c in list) {
+            val a = JSONArray(); c.items.forEach { a.put(JSONObject().put("title", it.title).put("url", it.url)) }
+            o.put(c.name, JSONObject().put("items", a).put("updated", c.updated).put("deleted", c.deleted))
         }
-        p.edit().putString("collections", o.toString()).apply()
+        return o
     }
+    fun saveCollections(list: List<TabCollection>) {
+        p.edit().putString("collections", collectionsJson(list).toString()).apply()
+    }
+    fun saveCollectionsJson(o: JSONObject) { p.edit().putString("collections", o.toString()).apply() }
 
     fun savedTabs(): List<SavedTab> {
         val a = JSONArray(p.getString("tabs", "[]")!!)
-        return List(a.length()) { a.getJSONObject(it).let { o -> SavedTab(o.getString("url"), o.optString("title"), o.getString("ws")) } }
+        return List(a.length()) { a.getJSONObject(it).let { o -> SavedTab(o.getString("url"), o.optString("title"), o.getString("ws"), o.optString("container").ifEmpty { null }) } }
     }
     fun saveTabs(list: List<SavedTab>) {
-        val a = JSONArray(); list.forEach { a.put(JSONObject().put("url", it.url).put("title", it.title).put("ws", it.ws)) }
+        val a = JSONArray(); list.forEach { a.put(JSONObject().put("url", it.url).put("title", it.title).put("ws", it.ws).put("container", it.container ?: "")) }
         p.edit().putString("tabs", a.toString()).apply()
     }
 }

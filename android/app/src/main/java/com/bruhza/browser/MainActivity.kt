@@ -9,6 +9,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -16,6 +18,7 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -48,17 +51,21 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.webkit.ProfileStore
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
+import java.util.UUID
+import java.util.concurrent.Executors
 
 /** One browser tab. A sleeping tab has no WebView and is reloaded when you open it. */
-class Tab(val id: Long, var ws: String, var url: String, var title: String) {
+class Tab(val id: Long, var ws: String, var url: String, var title: String, val container: String? = null) {
     var webView: WebView? = null
     @Volatile var pageHost = ""
     @Volatile var blocked = 0
@@ -77,6 +84,34 @@ class MainActivity : ComponentActivity() {
             "bing" to "https://www.bing.com/search?q="
         )
         val ENGINE_NAMES = mapOf("brave" to "Brave Search", "duckduckgo" to "DuckDuckGo", "google" to "Google", "bing" to "Bing")
+        /** Firefox-style containers: separate cookies and logins per container. */
+        val CONTAINERS = linkedMapOf(
+            "personal" to ("Personal" to 0xFF6FB6FF.toInt()),
+            "work" to ("Work" to 0xFFFFB347.toInt()),
+            "banking" to ("Banking" to 0xFF5FE3B0.toInt()),
+            "shopping" to ("Shopping" to 0xFFFF7AA8.toInt())
+        )
+        const val ORBOT = "org.torproject.android"
+        val MAIL = listOf("Gmail" to "https://mail.google.com", "Outlook" to "https://outlook.live.com/mail/", "Proton Mail" to "https://mail.proton.me")
+
+        /** Injected into pages: reports sign-ins and login-field focus to Bruhza Passwords. */
+        val PW_SCRIPT = """
+(function(){
+ if (window.__bruhzaPw || !window.bruhzaPw || location.protocol !== 'https:') return; window.__bruhzaPw = 1;
+ function vis(e){ var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+ function pws(){ return [].slice.call(document.querySelectorAll('input[type=password]')).filter(vis); }
+ function user(pw){ var s = pw.form || document; var a = [].slice.call(s.querySelectorAll('input')).filter(function(i){ return /^(text|email|tel|)$/i.test(i.type) && vis(i); }); var b = a.filter(function(i){ return i.compareDocumentPosition(pw) & 4; }); return b[b.length-1] || a[0] || null; }
+ var last = '';
+ function cap(){ var p = pws().filter(function(x){ return x.value; })[0]; if (!p) return; var u = user(p); var k = (u && u.value || '') + '|' + p.value; if (k === last) return; last = k; bruhzaPw.postMessage(JSON.stringify({type:'save', username: u ? u.value : '', password: p.value})); }
+ document.addEventListener('submit', cap, true);
+ document.addEventListener('click', function(e){ var t = e.target; if (t && t.closest && t.closest('button,input[type=submit],[role=button]') && pws().some(function(x){ return x.value; })) setTimeout(cap, 0); }, true);
+ document.addEventListener('keydown', function(e){ if (e.key === 'Enter' && e.target && e.target.type === 'password') cap(); }, true);
+ var asked = false;
+ document.addEventListener('focusin', function(e){ var el = e.target; if (asked || !(el instanceof HTMLInputElement)) return; var p = el.type === 'password' ? el : pws()[0]; if (!p || (el !== p && el !== user(p))) return; asked = true; bruhzaPw.postMessage(JSON.stringify({type:'focus'})); }, true);
+ window.__bruhzaFill = function(u, pw){ var p = pws()[0]; if (!p) return; var f = user(p); function set(el, v){ if (!el || v == null) return; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); } if (f && !f.value) set(f, u); set(p, pw); };
+})();
+""".trimIndent()
+
         val PALETTE = intArrayOf(0xFFD4F20A.toInt(), 0xFFB79CFF.toInt(), 0xFF5FE3B0.toInt(), 0xFFFF9A4D.toInt(), 0xFF6FB6FF.toInt(), 0xFFFF7AA8.toInt())
     }
 
@@ -87,6 +122,15 @@ class MainActivity : ComponentActivity() {
     private var active: Tab? = null
     private var nextId = 1L
     private val main = Handler(Looper.getMainLooper())
+
+    private lateinit var vault: Vault
+    private val bg = Executors.newSingleThreadExecutor()
+    private var splitPair: Pair<Tab, Tab>? = null
+    private var syncing = false
+    private val outbox = JSONArray()
+    private var feedItems = listOf<Feeds.Item>()
+    private var feedStatus = ""
+    private var feedsList: LinearLayout? = null
 
     @Volatile private var shieldsOn = true
     @Volatile private var allow: Set<String> = emptySet()
@@ -107,6 +151,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var backBtn: ImageButton
     private lateinit var forwardBtn: ImageButton
     private lateinit var progress: ProgressBar
+    private lateinit var badge: TextView
+    private lateinit var noticeBar: View
+    private lateinit var noticeText: TextView
+    private lateinit var noticeYes: TextView
+    private lateinit var noticeNo: TextView
 
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
@@ -141,6 +190,12 @@ class MainActivity : ComponentActivity() {
         backBtn = findViewById(R.id.backBtn)
         forwardBtn = findViewById(R.id.forwardBtn)
         progress = findViewById(R.id.progress)
+        badge = findViewById(R.id.badge)
+        noticeBar = findViewById(R.id.noticeBar)
+        noticeText = findViewById(R.id.noticeText)
+        noticeYes = findViewById(R.id.noticeYes)
+        noticeNo = findViewById(R.id.noticeNo)
+        vault = Vault(this)
 
         address.setOnEditorActionListener { _, actionId, event ->
             val enter = event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
@@ -162,7 +217,7 @@ class MainActivity : ComponentActivity() {
         Shields.load(this)
         applyVpn()
 
-        for (s in store.savedTabs()) tabs += Tab(nextId++, s.ws, s.url, s.title.ifEmpty { s.url })
+        for (s in store.savedTabs()) tabs += Tab(nextId++, s.ws, s.url, s.title.ifEmpty { s.url }, s.container)
         val external = intentUrl(intent)
         if (external != null) openTab(external)
         else {
@@ -181,6 +236,19 @@ class MainActivity : ComponentActivity() {
             }
         })
         main.postDelayed(sleeper, 60_000)
+        main.postDelayed(syncLoop, 5_000)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncNow()
+    }
+
+    private val syncLoop = object : Runnable {
+        override fun run() {
+            syncNow()
+            main.postDelayed(this, 60_000)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -222,8 +290,8 @@ class MainActivity : ComponentActivity() {
         return "https://$ASSET_HOST/assets/newtab.html?d=" + Uri.encode(d.toString())
     }
 
-    private fun openTab(url: String?, ws: String = store.activeWs) {
-        val t = Tab(nextId++, ws, url ?: newTabUrl(), if (url == null) "New tab" else url)
+    private fun openTab(url: String?, ws: String = store.activeWs, container: String? = null) {
+        val t = Tab(nextId++, ws, url ?: newTabUrl(), if (url == null) "New tab" else url, container)
         tabs += t
         show(t)
     }
@@ -232,23 +300,62 @@ class MainActivity : ComponentActivity() {
         active = t
         t.lastActive = System.currentTimeMillis()
         if (t.ws != store.activeWs) store.activeWs = t.ws
-        val wv = t.webView ?: createWebView(t).also { v ->
-            t.webView = v
-            if (isNewTab(t.url)) t.url = newTabUrl()
-            v.loadUrl(t.url)
-        }
-        content.removeAllViews()
-        (wv.parent as? ViewGroup)?.removeView(wv)
-        content.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        splitPair?.let { if (t != it.first && t != it.second) splitPair = null }
+        layoutTabs()
         updateBar()
         saveTabs()
+    }
+
+    private fun ensureView(t: Tab): WebView = t.webView ?: createWebView(t).also { v ->
+        t.webView = v
+        if (isNewTab(t.url)) t.url = newTabUrl()
+        v.loadUrl(t.url)
+    }
+
+    /** Shows the active tab, or two tabs stacked when split screen (Vivaldi-style tiling) is on. */
+    private fun layoutTabs() {
+        val a = active ?: return
+        content.removeAllViews()
+        val pair = splitPair?.takeIf { it.first in tabs && it.second in tabs }
+        if (pair == null) {
+            splitPair = null
+            val wv = ensureView(a)
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            content.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            return
+        }
+        val box = vbox()
+        for (t in listOf(pair.first, pair.second)) {
+            val wv = ensureView(t)
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            val frame = FrameLayout(this).apply {
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+                setBackgroundColor(if (t == active) getColor(R.color.lime) else Color.TRANSPARENT)
+                addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            box.addView(frame, lp(h = 0, weight = 1f))
+        }
+        content.addView(box, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun startSplit() {
+        val a = active ?: return
+        val others = tabs.filter { it != a && it.ws == a.ws }
+        if (others.isEmpty()) { toast("Open another tab first"); return }
+        AlertDialog.Builder(this).setTitle("Split screen with…")
+            .setItems(others.map { it.title }.toTypedArray()) { _, i ->
+                splitPair = a to others[i]
+                layoutTabs()
+                updateBar()
+            }.show()
     }
 
     private fun closeTab(t: Tab) {
         val i = tabs.indexOf(t)
         if (i < 0) return
         tabs.removeAt(i)
-        t.webView?.let { content.removeView(it); it.destroy() }
+        splitPair?.let { if (it.first == t || it.second == t) splitPair = null }
+        t.webView?.let { (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
         t.webView = null
         if (active == t) {
             val next = tabs.lastOrNull { it.ws == t.ws }
@@ -259,15 +366,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sleep(t: Tab) {
-        if (t == active) return
-        t.webView?.let { content.removeView(it); it.destroy() }
+        if (t == active || splitPair?.let { t == it.first || t == it.second } == true) return
+        t.webView?.let { (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
         t.webView = null
     }
 
     /** Edge-style sleeping tabs: unload background tabs that have been idle for a while. */
     private val sleeper = object : Runnable {
         override fun run() {
-            val limit = store.sleepMinutes * 60_000L
+            val charging = (getSystemService(BATTERY_SERVICE) as BatteryManager).isCharging
+            val minutes = if (store.batterySaver && !charging) minOf(store.sleepMinutes, 5) else store.sleepMinutes
+            val limit = minutes * 60_000L
             val now = System.currentTimeMillis()
             tabs.filter { it != active && !it.asleep && now - it.lastActive > limit }.forEach { sleep(it) }
             main.postDelayed(this, 60_000)
@@ -275,7 +384,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveTabs() {
-        store.saveTabs(tabs.map { SavedTab(it.url, it.title, it.ws) })
+        store.saveTabs(tabs.map { SavedTab(it.url, it.title, it.ws, it.container) })
         store.activeIndex = tabs.indexOf(active)
     }
 
@@ -300,6 +409,28 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(tab: Tab): WebView {
         val wv = WebView(this)
+        // Container tabs get their own WebView profile: separate cookies, storage and logins.
+        if (tab.container != null && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            val name = "container-" + tab.container
+            ProfileStore.getInstance().getOrCreateProfile(name)
+            WebViewCompat.setProfile(wv, name)
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addWebMessageListener(wv, "bruhzaPw", setOf("*")) { _, message, sourceOrigin, isMainFrame, _ ->
+                if (isMainFrame) onPasswordMessage(tab, sourceOrigin.toString(), message.data ?: "")
+            }
+            WebViewCompat.addDocumentStartJavaScript(wv, PW_SCRIPT, setOf("*"))
+        }
+        wv.setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_DOWN && splitPair != null && active != tab) {
+                active = tab
+                tab.lastActive = System.currentTimeMillis()
+                layoutTabs()
+                updateBar()
+            }
+            false
+        }
         wv.setBackgroundColor(getColor(R.color.bg))
         wv.settings.apply {
             javaScriptEnabled = true
@@ -475,7 +606,10 @@ class MainActivity : ComponentActivity() {
         val exec = ContextCompat.getMainExecutor(this)
         val pc = ProxyController.getInstance()
         try {
-            if (store.vpnOn && store.vpnProxy.isNotBlank()) {
+            if (store.torMode) {
+                // Orbot (the Tor Project's Android app) listens on this SOCKS port.
+                pc.setProxyOverride(ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:9050").build(), exec) { active?.webView?.reload() }
+            } else if (store.vpnOn && store.vpnProxy.isNotBlank()) {
                 pc.setProxyOverride(ProxyConfig.Builder().addProxyRule(store.vpnProxy.trim()).build(), exec) { active?.webView?.reload() }
             } else {
                 pc.clearProxyOverride(exec) { active?.webView?.reload() }
@@ -514,6 +648,10 @@ class MainActivity : ComponentActivity() {
         box.add(label("Blocked today: ${store.todayBlocked + pendingBlocked}   ·   All time: ${store.totalBlocked + pendingBlocked}", 13f, getColor(R.color.muted)), dp(8))
         box.add(label("Blocklist: ${"%,d".format(Shields.size)} domains. Third-party cookies are blocked while Shields are on.", 12f, getColor(R.color.dim)), dp(4))
 
+        box.add(label("Tor", 18f, bold = true), dp(24))
+        switchRow(box, "Tor mode (all tabs through Tor)", store.torMode) { sw, on -> setTorMode(on, sw) }
+        box.add(label("Uses Orbot, the Tor Project's free app, to hide your location. Pages load slower.", 12f, getColor(R.color.dim)), dp(4))
+
         box.add(label("VPN", 18f, bold = true), dp(24))
         val proxy = field("socks5://host:1080 or http://host:8080", store.vpnProxy)
         switchRow(box, "Route browsing through my VPN server", store.vpnOn) { sw, on ->
@@ -545,7 +683,13 @@ class MainActivity : ComponentActivity() {
         shieldBtn.text = if (!shieldsOn || siteOff) "Off" else t.blocked.toString()
         shieldBtn.alpha = if (!shieldsOn || siteOff) 0.55f else 1f
         shieldBtn.contentDescription = "Shields: ${t.blocked} blocked on this page"
-        vpnBadge.visibility = if (store.vpnOn && store.vpnProxy.isNotBlank()) View.VISIBLE else View.GONE
+        vpnBadge.visibility = if (!store.torMode && store.vpnOn && store.vpnProxy.isNotBlank()) View.VISIBLE else View.GONE
+        val c = t.container?.let { CONTAINERS[it] }
+        when {
+            store.torMode -> { badge.text = "TOR"; badge.setBackgroundColor(getColor(R.color.tor)); badge.visibility = View.VISIBLE }
+            c != null -> { badge.text = c.first.uppercase(); badge.setBackgroundColor(c.second); badge.visibility = View.VISIBLE }
+            else -> badge.visibility = View.GONE
+        }
         val wv = t.webView
         backBtn.alpha = if (wv?.canGoBack() == true) 1f else 0.35f
         forwardBtn.alpha = if (wv?.canGoForward() == true) 1f else 0.35f
@@ -564,12 +708,19 @@ class MainActivity : ComponentActivity() {
     private fun showMenu(anchor: View) {
         val m = PopupMenu(this, anchor)
         m.menu.add(0, 1, 0, "New tab")
-        m.menu.add(0, 2, 1, "Shields & VPN")
-        m.menu.add(0, 3, 2, "Collections")
-        m.menu.add(0, 4, 3, "Add page to speed dial")
-        m.menu.add(0, 5, 4, "Share page")
-        m.menu.add(0, 6, 5, "Reload")
-        m.menu.add(0, 7, 6, "Settings")
+        m.menu.add(0, 8, 1, "New container tab")
+        m.menu.add(0, 9, 2, if (splitPair == null) "Split screen" else "Close split screen")
+        m.menu.add(0, 10, 3, "Send to my devices")
+        m.menu.add(0, 2, 4, "Shields, Tor & VPN")
+        m.menu.add(0, 11, 5, "Passwords")
+        m.menu.add(0, 12, 6, "Feeds")
+        m.menu.add(0, 3, 7, "Collections")
+        m.menu.add(0, 13, 8, "Sync & devices")
+        m.menu.add(0, 14, 9, "Mail")
+        m.menu.add(0, 4, 10, "Add page to speed dial")
+        m.menu.add(0, 5, 11, "Share page")
+        m.menu.add(0, 6, 12, "Reload")
+        m.menu.add(0, 7, 13, "Settings")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> openTab(null)
@@ -586,6 +737,22 @@ class MainActivity : ComponentActivity() {
                 }
                 6 -> active?.webView?.reload()
                 7 -> showSettings()
+                8 -> {
+                    val ids = CONTAINERS.keys.toList()
+                    AlertDialog.Builder(this).setTitle("New container tab")
+                        .setItems(ids.map { CONTAINERS.getValue(it).first }.toTypedArray()) { _, i ->
+                            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+                                toast("Update Android System WebView to keep containers separate")
+                            openTab(null, container = ids[i])
+                        }.show()
+                }
+                9 -> if (splitPair == null) startSplit() else { splitPair = null; layoutTabs(); updateBar() }
+                10 -> active?.let { pickDevice(it) }
+                11 -> showPasswords()
+                12 -> showFeeds()
+                13 -> showSync()
+                14 -> AlertDialog.Builder(this).setTitle("Mail")
+                    .setItems(MAIL.map { it.first }.toTypedArray()) { _, i -> openTab(MAIL[i].second) }.show()
             }
             true
         }
@@ -836,22 +1003,26 @@ class MainActivity : ComponentActivity() {
         val cols = store.collections()
         val t = active
         if (t != null && !isNewTab(t.url)) {
-            val name = field("Collection name, e.g. Trip to Goa", cols.keys.firstOrNull() ?: "")
+            val name = field("Collection name, e.g. Trip to Goa", cols.firstOrNull { !it.deleted }?.name ?: "")
             box.add(name, dp(14))
             box.add(button("Save this page", primary = true) {
                 val n = name.text.toString().trim().ifEmpty { "Saved" }.take(40)
-                val list = cols.getOrPut(n) { mutableListOf() }
-                if (list.none { it.url == t.url }) list.add(0, SavedItem(t.title, t.url))
+                val c = cols.firstOrNull { it.name == n } ?: TabCollection(n, mutableListOf()).also { cols += it }
+                c.deleted = false
+                if (c.items.none { it.url == t.url }) c.items.add(0, SavedItem(t.title, t.url))
+                c.updated = System.currentTimeMillis()
                 store.saveCollections(cols)
                 toast("Saved to $n")
+                syncSoon()
             }, dp(8))
         }
-        if (cols.isEmpty()) box.add(label("Nothing saved yet.", 14f, getColor(R.color.muted)), dp(16))
+        val live = cols.filter { !it.deleted }
+        if (live.isEmpty()) box.add(label("Nothing saved yet.", 14f, getColor(R.color.muted)), dp(16))
         var dialog: Dialog? = null
-        for ((name, items) in cols) {
-            box.add(label("$name · ${items.size}", 15f, bold = true), dp(18))
-            for (item in items) {
-                val row = label(item.title.ifBlank { item.url }, 14f, getColor(R.color.text)).apply {
+        for (c in live) {
+            box.add(label("${c.name} · ${c.items.size}", 15f, bold = true), dp(18))
+            for (item in c.items.toList()) {
+                box.add(label(item.title.ifBlank { item.url }, 14f, getColor(R.color.text)).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     minHeight = dp(44)
@@ -859,18 +1030,321 @@ class MainActivity : ComponentActivity() {
                     isClickable = true
                     setOnClickListener { openTab(item.url); dialog?.dismiss() }
                     setOnLongClickListener {
-                        items.remove(item)
-                        if (items.isEmpty()) cols.remove(name)
+                        c.items.remove(item)
+                        if (c.items.isEmpty()) c.deleted = true
+                        c.updated = System.currentTimeMillis()
                         store.saveCollections(cols)
                         toast("Removed")
+                        syncSoon()
                         dialog?.dismiss()
                         true
                     }
-                }
-                box.add(row)
+                })
             }
         }
-        if (cols.isNotEmpty()) box.add(label("Tip: long-press an item to remove it.", 12f, getColor(R.color.dim)), dp(12))
+        if (live.isNotEmpty()) box.add(label("Tip: long-press an item to remove it.", 12f, getColor(R.color.dim)), dp(12))
+        val dlg = sheet(box)
+        dialog = dlg
+        dlg.show()
+    }
+
+    // ---------------------------------------------------------------- Tor (via Orbot)
+
+    private fun setTorMode(on: Boolean, sw: android.widget.Switch?) {
+        if (on) {
+            if (packageManager.getLaunchIntentForPackage(ORBOT) == null) {
+                sw?.isChecked = false
+                AlertDialog.Builder(this).setTitle("Install Orbot for Tor")
+                    .setMessage("Tor mode uses Orbot, the Tor Project's free Android app. Install it, open it once, then turn Tor mode on again.")
+                    .setPositiveButton("Get Orbot") { _, _ ->
+                        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$ORBOT"))) }
+                        catch (_: Exception) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$ORBOT"))) }
+                    }
+                    .setNegativeButton("Cancel", null).show()
+                return
+            }
+            sendBroadcast(Intent("org.torproject.android.intent.action.START").setPackage(ORBOT)
+                .putExtra("org.torproject.android.intent.extra.PACKAGE_NAME", packageName))
+            toast("Tor mode on. If pages don't load, open Orbot and tap Start.")
+        }
+        store.torMode = on
+        applyVpn()
+    }
+
+    // ---------------------------------------------------------------- Passwords (Safari Keychain-style)
+
+    private fun onPasswordMessage(tab: Tab, origin: String, data: String) {
+        val o = try { JSONObject(data) } catch (_: Exception) { return }
+        if (!origin.startsWith("https://") || store.torMode) return
+        when (o.optString("type")) {
+            "save" -> {
+                val user = o.optString("username").take(200)
+                val pw = o.optString("password").take(500)
+                if (pw.isEmpty() || origin in vault.never || vault.has(origin, user, pw)) return
+                val host = Uri.parse(origin).host ?: origin
+                showNotice("Save password${if (user.isNotEmpty()) " for $user" else ""} on $host?", "Save", "Never",
+                    onYes = { vault.upsert(origin, user, pw); syncSoon() },
+                    onNo = { vault.never += origin; vault.save() })
+            }
+            "focus" -> {
+                val c = vault.forOrigin(origin).firstOrNull() ?: return
+                showNotice("Sign in as ${c.username.ifEmpty { "saved account" }}?", "Fill", "Not now", onYes = {
+                    val wv = tab.webView ?: return@showNotice
+                    val now = Uri.parse(wv.url ?: "")
+                    if ("${now.scheme}://${now.authority}" != origin) return@showNotice
+                    wv.evaluateJavascript("window.__bruhzaFill && window.__bruhzaFill(${JSONObject.quote(c.username)}, ${JSONObject.quote(c.password)})", null)
+                })
+            }
+        }
+    }
+
+    private fun showNotice(text: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit = {}) {
+        noticeText.text = text
+        noticeYes.text = yes
+        noticeNo.text = no
+        noticeYes.setOnClickListener { noticeBar.visibility = View.GONE; onYes() }
+        noticeNo.setOnClickListener { noticeBar.visibility = View.GONE; onNo() }
+        noticeBar.visibility = View.VISIBLE
+        main.removeCallbacks(hideNotice)
+        main.postDelayed(hideNotice, 20_000)
+    }
+    private val hideNotice = Runnable { noticeBar.visibility = View.GONE }
+
+    private fun showPasswords() {
+        val box = vbox(dp(20))
+        box.add(label("Passwords", 22f, bold = true))
+        box.add(label("Bruhza offers to save passwords when you sign in and fills them when you tap a login field. They're encrypted with this phone's keystore.", 13f, getColor(R.color.muted)), dp(6))
+        val gen = label("", 14f, getColor(R.color.lime)).apply { setTextIsSelectable(true) }
+        box.add(button("Generate a strong password") {
+            val pw = Vault.generate()
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .setPrimaryClip(android.content.ClipData.newPlainText("password", pw))
+            gen.text = "$pw  (copied)"
+        }, dp(14))
+        box.add(gen, dp(6))
+        val items = vault.live().sortedBy { it.origin }
+        if (items.isEmpty()) box.add(label("No saved passwords yet.", 14f, getColor(R.color.muted)), dp(16))
+        var dialog: Dialog? = null
+        for (c in items) {
+            val row = hbox().apply { minimumHeight = dp(56) }
+            val text = vbox()
+            text.addView(label(Uri.parse(c.origin).host ?: c.origin, 15f))
+            val sub = label(c.username.ifEmpty { "(no username)" }, 12f, getColor(R.color.muted))
+            text.addView(sub)
+            row.addView(text, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(chip("Show") { sub.text = "${c.username} · ${c.password}" })
+            row.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+            row.addView(chip("Delete") {
+                AlertDialog.Builder(this).setTitle("Delete this password?").setMessage(c.origin)
+                    .setPositiveButton("Delete") { _, _ -> vault.remove(c.id); syncSoon(); dialog?.dismiss(); showPasswords() }
+                    .setNegativeButton("Cancel", null).show()
+            })
+            box.add(row, dp(6))
+        }
+        val dlg = sheet(box)
+        dialog = dlg
+        dlg.show()
+    }
+
+    // ---------------------------------------------------------------- Feeds (RSS / Atom)
+
+    private fun showFeeds() {
+        val box = vbox(dp(20))
+        box.add(label("Feeds", 22f, bold = true))
+        val url = field("Feed or site address")
+        box.add(url, dp(12))
+        val row = hbox()
+        row.addView(button("Add", primary = true) { addFeed(url.text.toString()); url.setText("") }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        row.addView(button("Add this site") { addFeed(active?.url?.takeIf { !isNewTab(it) } ?: "") }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.add(row, dp(8))
+        val list = vbox()
+        box.add(list, dp(12))
+        feedsList = list
+        renderFeeds()
+        val d = sheet(box)
+        d.setOnDismissListener { feedsList = null }
+        d.show()
+        refreshFeeds()
+    }
+
+    private fun renderFeeds() {
+        val list = feedsList ?: return
+        list.removeAllViews()
+        val feeds = store.feeds()
+        if (feedStatus.isNotEmpty()) list.add(label(feedStatus, 13f, getColor(R.color.muted)))
+        else if (feeds.isEmpty()) list.add(label("Add a news site or blog to follow its new posts here.", 13f, getColor(R.color.muted)))
+        val read = store.feedRead
+        for (i in feedItems.take(80)) {
+            val v = vbox().apply {
+                minimumHeight = dp(56)
+                setPadding(0, dp(8), 0, dp(8))
+                isClickable = true
+                addView(label(i.title, 15f, getColor(if (i.link in read) R.color.muted else R.color.text)).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+                val age = if (i.date > 0) android.text.format.DateUtils.getRelativeTimeSpanString(i.date).toString() else ""
+                addView(label("${i.feed}${if (age.isNotEmpty()) " · $age" else ""}", 12f, getColor(R.color.muted)))
+                setOnClickListener { store.feedRead = store.feedRead + i.link; openTab(i.link) }
+            }
+            list.add(v)
+        }
+        if (feeds.isNotEmpty()) {
+            list.add(label("Following", 15f, bold = true), dp(18))
+            for (f in feeds) list.add(label("${f.title.ifEmpty { f.url }}  (long-press to remove)", 13f, getColor(R.color.muted)).apply {
+                minHeight = dp(40); gravity = Gravity.CENTER_VERTICAL
+                setOnLongClickListener { store.saveFeeds(store.feeds().filter { it.url != f.url }); refreshFeeds(); true }
+            })
+        }
+    }
+
+    private fun refreshFeeds() {
+        val feeds = store.feeds()
+        bg.execute {
+            val all = mutableListOf<Feeds.Item>()
+            for (f in feeds) try { all += Feeds.parse(Feeds.fetch(f.url), f.url).second } catch (_: Exception) { }
+            main.post { feedItems = all.sortedByDescending { it.date }; feedStatus = ""; renderFeeds() }
+        }
+    }
+
+    private fun addFeed(text: String) {
+        if (text.isBlank()) { toast("Open a site or type its address"); return }
+        feedStatus = "Looking for a feed…"
+        renderFeeds()
+        val start = toUrl(text)
+        bg.execute {
+            try {
+                var url = start
+                var body = Feeds.fetch(url)
+                if (!Feeds.isFeed(body)) {
+                    url = Feeds.discover(body, url) ?: throw Exception("That site doesn't publish a feed.")
+                    body = Feeds.fetch(url)
+                }
+                val (title, _) = Feeds.parse(body, url)
+                main.post {
+                    val feeds = store.feeds()
+                    if (feeds.none { it.url == url }) { feeds += Feed(url, title); store.saveFeeds(feeds) }
+                    toast("Following $title")
+                    refreshFeeds()
+                }
+            } catch (e: Exception) {
+                main.post { feedStatus = e.message ?: "Couldn't add that feed"; renderFeeds() }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Sync + send tab (Handoff)
+
+    private fun syncSoon() { main.removeCallbacks(syncSoonTask); main.postDelayed(syncSoonTask, 3000) }
+    private val syncSoonTask = Runnable { syncNow() }
+
+    private fun syncNow(onDone: (() -> Unit)? = null) {
+        if (!store.syncOn || store.syncServer.isBlank() || store.syncPass.isBlank() || syncing) return
+        syncing = true
+        val device = JSONObject()
+            .put("name", store.deviceName.ifEmpty { Build.MODEL })
+            .put("platform", "android")
+            .put("tabs", JSONArray().also { a -> tabs.filter { !isNewTab(it.url) }.take(100).forEach { a.put(JSONObject().put("title", it.title).put("url", it.url)) } })
+        val passwords = vault.toJson()
+        val collections = store.collectionsJson(store.collections())
+        val sending = JSONArray(outbox.toString())
+        while (outbox.length() > 0) outbox.remove(0)
+        val server = store.syncServer; val pass = store.syncPass; val id = store.deviceId
+        bg.execute {
+            try {
+                val r = Sync.round(server, pass, id, device, passwords, collections, sending)
+                main.post {
+                    vault.merge(r.remote.optJSONArray("passwords") ?: JSONArray())
+                    store.saveCollectionsJson(r.remote.optJSONObject("collections") ?: JSONObject())
+                    val devs = JSONArray()
+                    val all = r.remote.optJSONObject("devices") ?: JSONObject()
+                    for (k in all.keys()) if (k != id) devs.put(all.getJSONObject(k).put("id", k))
+                    store.devicesJson = devs.toString()
+                    for (s in r.inbox) {
+                        tabs += Tab(nextId++, store.activeWs, s.optString("url"), s.optString("title").ifEmpty { s.optString("url") })
+                        toast("Tab from ${s.optString("fromName", "your device")}: ${s.optString("title")}")
+                    }
+                    store.lastSync = System.currentTimeMillis()
+                    store.syncError = ""
+                    syncing = false
+                    updateBar()
+                    onDone?.invoke()
+                }
+            } catch (e: Exception) {
+                main.post {
+                    for (i in 0 until sending.length()) outbox.put(sending.getJSONObject(i))
+                    store.syncError = e.message ?: "Sync failed"
+                    syncing = false
+                    onDone?.invoke()
+                }
+            }
+        }
+    }
+
+    private fun devices(): List<JSONObject> {
+        val a = JSONArray(store.devicesJson)
+        return List(a.length()) { a.getJSONObject(it) }
+    }
+
+    private fun pickDevice(t: Tab) {
+        if (isNewTab(t.url)) return
+        if (!store.syncOn) { toast("Turn on Sync first"); showSync(); return }
+        val devs = devices()
+        val names = listOf("All my devices") + devs.map { it.optString("name") }
+        AlertDialog.Builder(this).setTitle("Send to…").setItems(names.toTypedArray()) { _, i ->
+            outbox.put(JSONObject().put("id", UUID.randomUUID().toString())
+                .put("to", if (i == 0) "all" else devs[i - 1].optString("id"))
+                .put("from", store.deviceId).put("fromName", store.deviceName.ifEmpty { Build.MODEL })
+                .put("url", t.url).put("title", t.title).put("ts", System.currentTimeMillis()))
+            syncNow()
+            toast("Sent")
+        }.show()
+    }
+
+    private fun showSync() {
+        val box = vbox(dp(20))
+        box.add(label("Sync & devices", 22f, bold = true))
+        var dialog: Dialog? = null
+        if (!store.syncOn) {
+            box.add(label("Sync passwords, collections and open tabs with your Mac, and send tabs between them. Everything is encrypted on your devices with your passphrase.", 13f, getColor(R.color.muted)), dp(6))
+            val server = field("https://bruhza-sync.you.workers.dev", store.syncServer)
+            val pass = field("Passphrase (same on every device)", password = true)
+            val name = field("This device's name", store.deviceName.ifEmpty { Build.MODEL })
+            box.add(server, dp(14)); box.add(pass, dp(8)); box.add(name, dp(8))
+            box.add(button("Turn on sync", primary = true) {
+                if (server.text.isBlank() || pass.text.length < 8) { toast("Add the server and a passphrase of 8+ characters"); return@button }
+                store.syncServer = server.text.toString().trim().trimEnd('/')
+                store.syncPass = pass.text.toString()
+                store.deviceName = name.text.toString().trim()
+                store.syncOn = true
+                dialog?.dismiss()
+                toast("Syncing…")
+                syncNow { showSync() }
+            }, dp(14))
+        } else {
+            val status = when {
+                syncing -> "Syncing…"
+                store.syncError.isNotEmpty() -> "Sync problem: ${store.syncError}"
+                else -> "Synced ${if (store.lastSync > 0) android.text.format.DateUtils.getRelativeTimeSpanString(store.lastSync) else "never"} as \"${store.deviceName.ifEmpty { Build.MODEL }}\"."
+            }
+            box.add(label(status, 13f, getColor(R.color.muted)), dp(6))
+            val row = hbox()
+            row.addView(button("Sync now") { dialog?.dismiss(); syncNow { showSync() } }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+            row.addView(button("Turn off") { store.syncOn = false; store.syncPass = ""; store.devicesJson = "[]"; dialog?.dismiss() }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            box.add(row, dp(12))
+            val devs = devices()
+            if (devs.isEmpty()) box.add(label("Turn on sync with the same server and passphrase on your Mac to see its tabs here.", 13f, getColor(R.color.muted)), dp(14))
+            for (d in devs) {
+                box.add(label(d.optString("name"), 16f, bold = true), dp(18))
+                val dt = d.optJSONArray("tabs") ?: JSONArray()
+                for (i in 0 until minOf(dt.length(), 30)) {
+                    val t = dt.getJSONObject(i)
+                    box.add(label(t.optString("title").ifEmpty { t.optString("url") }, 14f).apply {
+                        maxLines = 1; ellipsize = TextUtils.TruncateAt.END; minHeight = dp(44); gravity = Gravity.CENTER_VERTICAL
+                        setOnClickListener { openTab(t.optString("url")); dialog?.dismiss() }
+                    })
+                }
+            }
+        }
         val dlg = sheet(box)
         dialog = dlg
         dlg.show()
@@ -908,7 +1382,16 @@ class MainActivity : ComponentActivity() {
         val sleepField = field("15", store.sleepMinutes.toString(), number = true)
         box.add(sleepField, dp(6))
 
+        val battery = android.widget.CheckBox(this).apply {
+            text = "Battery saver: sleep tabs after 5 minutes when not charging"
+            setTextColor(getColor(R.color.text))
+            buttonTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.lime))
+            isChecked = store.batterySaver
+        }
+        box.add(battery, dp(10))
+
         box.add(button("Save settings", primary = true) {
+            store.batterySaver = battery.isChecked
             key.text.toString().trim().takeIf { it.isNotEmpty() }?.let { store.aiKey = it }
             model.text.toString().trim().takeIf { it.isNotEmpty() }?.let { store.aiModel = it }
             group.findViewById<RadioButton>(group.checkedRadioButtonId)?.let { store.search = it.tag as String }
