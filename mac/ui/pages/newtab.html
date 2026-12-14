@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New tab</title>
+<link rel="icon" href="bruhza://assets/logo.png">
+<link rel="stylesheet" href="newtab.css">
+</head>
+<body>
+<main>
+  <div class="brand"><img src="bruhza://assets/logo.png" alt=""><h1>Bruhza</h1></div>
+  <form id="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <label class="sr" for="q">Search or enter address</label>
+    <input id="q" autofocus autocomplete="off" placeholder="Search privately or enter an address">
+  </form>
+  <section id="dials" aria-label="Speed dial"></section>
+  <form id="add-form" hidden>
+    <input id="add-name" placeholder="Name" aria-label="Name">
+    <input id="add-url" placeholder="Address, e.g. youtube.com" aria-label="Address">
+    <button>Add</button>
+  </form>
+  <section class="stats" aria-label="Shields">
+    <div><span>Blocked today</span><b id="today" class="orange">0</b></div>
+    <div><span>Blocked this week</span><b id="week">0</b></div>
+    <div><span>Blocked all time</span><b id="total">0</b></div>
+  </section>
+</main>
+<script src="newtab.js"></script>
+</body>
+</html>

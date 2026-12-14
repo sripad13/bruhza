@@ -1,0 +1,8 @@
+node_modules/
+mac/dist/
+.DS_Store
+.gradle/
+build/
+android/local.properties
+.idea/
+*.iml
