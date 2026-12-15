@@ -5,6 +5,7 @@ let S = null;            // latest state from main
 let side = null;         // open side pane name, or null
 const chat = [];         // AI conversation [{role, content}]
 let pwCache = [];
+let lastActiveId = null;
 
 const ICON = { close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>' };
 const PALETTE = ['#D4F20A', '#B79CFF', '#5FE3B0', '#FF9A4D', '#6FB6FF', '#FF7AA8'];
@@ -51,7 +52,9 @@ function render() {
   // toolbar
   $('#back').disabled = !a.canBack;
   $('#forward').disabled = !a.canForward;
-  if (document.activeElement !== $('#address')) $('#address').value = a.url || '';
+  // Switching tabs (or opening a new one) always shows that tab's address, even mid-edit.
+  if (S.activeId !== lastActiveId || document.activeElement !== $('#address')) $('#address').value = a.url || '';
+  lastActiveId = S.activeId;
   const badge = $('#badge');
   badge.hidden = !a.tor && !container;
   if (a.tor) { badge.textContent = 'Tor'; badge.style.cssText = 'color:#0A0A0B;background:var(--tor)'; }
@@ -269,7 +272,7 @@ $('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('
 $('#back').onclick = () => api.send('nav', 'back');
 $('#forward').onclick = () => api.send('nav', 'forward');
 $('#reload').onclick = () => api.send('nav', S?.active?.loading ? 'stop' : 'reload');
-$('#new-tab').onclick = () => { api.send('tab:new'); setTimeout(() => $('#address').focus(), 50); };
+$('#new-tab').onclick = () => { $('#address').value = ''; api.send('tab:new'); setTimeout(() => $('#address').focus(), 200); };
 $('#new-tab-menu').onclick = () => api.send('newtab:menu');
 $('#tab-search').addEventListener('input', render);
 $('#ai-btn').onclick = () => openSide('ai');

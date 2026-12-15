@@ -873,7 +873,7 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
     { label: 'File', submenu: [
-      { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => { activate(makeTab().id); win?.webContents.focus(); win?.webContents.send('focus-address'); } },
+      { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => { activate(makeTab().id); win?.webContents.focus(); setTimeout(() => win?.webContents.send('focus-address'), 200); } },
       { label: 'New Tor Tab', accelerator: 'Shift+CmdOrCtrl+N', click: () => activate(makeTab({ tor: true }).id) },
       { label: 'New Container Tab', submenu: CONTAINERS.map(c => ({ label: c.name, click: () => activate(makeTab({ container: c.id }).id) })) },
       { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => activeId && closeTab(activeId) },

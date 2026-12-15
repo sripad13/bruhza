@@ -7,6 +7,7 @@ import android.app.DownloadManager
 import android.app.SearchManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.os.BatteryManager
@@ -47,6 +48,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +72,9 @@ class Tab(val id: Long, var ws: String, var url: String, var title: String, val 
     @Volatile var pageHost = ""
     @Volatile var blocked = 0
     var lastActive = System.currentTimeMillis()
+    var thumb: Bitmap? = null      // page preview for the tab switcher
+    var icon: Bitmap? = null       // site icon
+    var desktop = false            // "Desktop site" on
     val asleep get() = webView == null
 }
 
@@ -146,7 +151,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var address: EditText
     private lateinit var lock: ImageView
     private lateinit var shieldBtn: TextView
-    private lateinit var vpnBadge: TextView
+    private lateinit var vpnBadge: View
+    private lateinit var refresh: SwipeRefreshLayout
+    private lateinit var findBar: View
+    private lateinit var findInput: EditText
+    private lateinit var findCount: TextView
+    private var barTabId = -1L
     private lateinit var tabsCount: TextView
     private lateinit var backBtn: ImageButton
     private lateinit var forwardBtn: ImageButton
@@ -205,7 +215,30 @@ class MainActivity : ComponentActivity() {
                 true
             } else false
         }
-        address.setOnFocusChangeListener { _, has -> if (!has) updateBar() }
+        // Tapped: show the full address, selected, ready to type over. Let go: show the clean site name.
+        address.setOnFocusChangeListener { _, has ->
+            if (has) {
+                val t = active
+                address.setText(if (t == null || isNewTab(t.url)) "" else t.url)
+                address.post { address.selectAll() }
+            } else updateBar(force = true)
+        }
+        refresh = findViewById(R.id.refresh)
+        refresh.setColorSchemeColors(getColor(R.color.lime))
+        refresh.setProgressBackgroundColorSchemeColor(getColor(R.color.surface))
+        refresh.setOnRefreshListener { active?.webView?.reload() ?: run { refresh.isRefreshing = false } }
+        refresh.setOnChildScrollUpCallback { _, _ -> splitPair != null || (active?.webView?.canScrollVertically(-1) ?: false) }
+        findBar = findViewById(R.id.findBar)
+        findInput = findViewById(R.id.findInput)
+        findCount = findViewById(R.id.findCount)
+        findInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) { active?.webView?.findAllAsync(e?.toString() ?: "") }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        findViewById<View>(R.id.findUp).setOnClickListener { active?.webView?.findNext(false) }
+        findViewById<View>(R.id.findDown).setOnClickListener { active?.webView?.findNext(true) }
+        findViewById<View>(R.id.findClose).setOnClickListener { closeFind() }
         backBtn.setOnClickListener { active?.webView?.let { if (it.canGoBack()) it.goBack() } }
         forwardBtn.setOnClickListener { active?.webView?.let { if (it.canGoForward()) it.goForward() } }
         findViewById<View>(R.id.aiBtn).setOnClickListener { showAi() }
@@ -287,6 +320,12 @@ class MainActivity : ComponentActivity() {
             .put("today", store.todayBlocked + pendingBlocked)
             .put("total", store.totalBlocked + pendingBlocked)
             .put("vpn", store.vpnOn && store.vpnProxy.isNotBlank())
+        // "Open on your Mac": the most recently seen other device's tabs
+        if (store.syncOn) devices().maxByOrNull { it.optLong("seen") }?.let { dev ->
+            val all = dev.optJSONArray("tabs") ?: JSONArray()
+            val top = JSONArray().also { a -> for (i in 0 until minOf(3, all.length())) a.put(all.getJSONObject(i)) }
+            d.put("remote", JSONObject().put("name", dev.optString("name")).put("tabs", top))
+        }
         return "https://$ASSET_HOST/assets/newtab.html?d=" + Uri.encode(d.toString())
     }
 
@@ -297,6 +336,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun show(t: Tab) {
+        active?.let { if (it != t) capture(it) }
+        if (findBar.visibility == View.VISIBLE) closeFind()
         active = t
         t.lastActive = System.currentTimeMillis()
         if (t.ws != store.activeWs) store.activeWs = t.ws
@@ -432,6 +473,9 @@ class MainActivity : ComponentActivity() {
             false
         }
         wv.setBackgroundColor(getColor(R.color.bg))
+        wv.setFindListener { active, count, done ->
+            if (done) findCount.text = if (count == 0) "0" else "${active + 1}/$count"
+        }
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -443,6 +487,7 @@ class MainActivity : ComponentActivity() {
             // Present as regular Chrome so sites serve their full mobile versions.
             userAgentString = userAgentString.replace("; wv)", ")").replace(Regex("Version/\\S+ "), "")
         }
+        wv.tag = wv.settings.userAgentString
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !shieldsOn)
 
@@ -523,7 +568,10 @@ class MainActivity : ComponentActivity() {
                 if (tab != active) return
                 progress.progress = p
                 progress.visibility = if (p in 1..99) View.VISIBLE else View.INVISIBLE
+                if (p >= 100) refresh.isRefreshing = false
             }
+
+            override fun onReceivedIcon(view: WebView, icon: Bitmap?) { tab.icon = icon }
 
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (!title.isNullOrBlank() && !isNewTab(tab.url)) tab.title = title
@@ -674,9 +722,24 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- toolbar
 
-    private fun updateBar() {
+    /** A clean, readable address: "github.com/sripad13" rather than the full URL. */
+    private fun displayAddress(t: Tab): String {
+        if (isNewTab(t.url)) return ""
+        val u = Uri.parse(t.url)
+        ENGINES.values.firstOrNull { t.url.startsWith(it) }?.let { return u.getQueryParameter("q") ?: t.url }
+        val host = (u.host ?: return t.url).removePrefix("www.").removePrefix("m.")
+        val path = u.path?.trimEnd('/').orEmpty()
+        return if (path.isEmpty()) host else host + path.take(28) + if (path.length > 28) "…" else ""
+    }
+
+    private fun updateBar(force: Boolean = false) {
         val t = active ?: return
-        if (!address.hasFocus()) address.setText(if (isNewTab(t.url)) "" else t.url)
+        // A different tab (or a new one) always gets a fresh address box, even if it was focused.
+        if (t.id != barTabId) {
+            barTabId = t.id
+            if (address.hasFocus()) { hideKeyboard() }
+            address.setText(displayAddress(t))
+        } else if (force || !address.hasFocus()) address.setText(displayAddress(t))
         val secure = t.url.startsWith("https://")
         lock.setColorFilter(getColor(if (secure) R.color.vpn else R.color.dim))
         val siteOff = t.pageHost.isNotEmpty() && t.pageHost in allow
@@ -700,68 +763,150 @@ class MainActivity : ComponentActivity() {
 
     private fun hideKeyboard() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(address.windowToken, 0)
-        address.clearFocus()
+        findViewById<View>(R.id.root).requestFocus()   // otherwise Android hands focus straight back to the address box
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    private fun showMenu(anchor: View) {
-        val m = PopupMenu(this, anchor)
-        m.menu.add(0, 1, 0, "New tab")
-        m.menu.add(0, 8, 1, "New container tab")
-        m.menu.add(0, 9, 2, if (splitPair == null) "Split screen" else "Close split screen")
-        m.menu.add(0, 10, 3, "Send to my devices")
-        m.menu.add(0, 2, 4, "Shields, Tor & VPN")
-        m.menu.add(0, 11, 5, "Passwords")
-        m.menu.add(0, 12, 6, "Feeds")
-        m.menu.add(0, 3, 7, "Collections")
-        m.menu.add(0, 13, 8, "Sync & devices")
-        m.menu.add(0, 14, 9, "Mail")
-        m.menu.add(0, 4, 10, "Add page to speed dial")
-        m.menu.add(0, 5, 11, "Share page")
-        m.menu.add(0, 6, 12, "Reload")
-        m.menu.add(0, 7, 13, "Settings")
-        m.setOnMenuItemClickListener {
-            when (it.itemId) {
-                1 -> openTab(null)
-                2 -> showShields()
-                3 -> showCollections()
-                4 -> active?.takeIf { t -> !isNewTab(t.url) }?.let { t ->
-                    val dials = store.dials()
-                    dials += Dial(t.title.take(20), t.url)
-                    store.saveDials(dials)
-                    toast("Added to speed dial")
-                }
-                5 -> active?.takeIf { t -> !isNewTab(t.url) }?.let { t ->
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t.url), "Share"))
-                }
-                6 -> active?.webView?.reload()
-                7 -> showSettings()
-                8 -> {
-                    val ids = CONTAINERS.keys.toList()
-                    AlertDialog.Builder(this).setTitle("New container tab")
-                        .setItems(ids.map { CONTAINERS.getValue(it).first }.toTypedArray()) { _, i ->
-                            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
-                                toast("Update Android System WebView to keep containers separate")
-                            openTab(null, container = ids[i])
-                        }.show()
-                }
-                9 -> if (splitPair == null) startSplit() else { splitPair = null; layoutTabs(); updateBar() }
-                10 -> active?.let { pickDevice(it) }
-                11 -> showPasswords()
-                12 -> showFeeds()
-                13 -> showSync()
-                14 -> AlertDialog.Builder(this).setTitle("Mail")
-                    .setItems(MAIL.map { it.first }.toTypedArray()) { _, i -> openTab(MAIL[i].second) }.show()
+    // ---------------------------------------------------------------- menu (icon grid sheet)
+
+    private class MenuItem(val label: String, val icon: Int, val on: Boolean = false, val action: () -> Unit)
+
+    private fun showMenu(@Suppress("UNUSED_PARAMETER") anchor: View) {
+        val t = active
+        val onPage = t != null && !isNewTab(t.url)
+        val box = vbox(dp(18))
+        var dialog: Dialog? = null
+
+        // header: the current site
+        if (t != null) {
+            val head = hbox()
+            val ic = ImageView(this).apply {
+                if (t.icon != null) setImageBitmap(t.icon) else { setImageResource(R.drawable.ic_globe); setColorFilter(getColor(R.color.muted)) }
             }
-            true
+            head.addView(ic, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
+            val txt = vbox()
+            txt.addView(label(if (onPage) t.title else "New tab", 15f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            txt.addView(label(if (onPage) (Uri.parse(t.url).host ?: "") + "  ·  ${t.blocked} blocked" else "Bruhza", 12f, getColor(R.color.muted)))
+            head.addView(txt, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            box.add(head)
         }
-        m.show()
+
+        val items = listOf(
+            MenuItem("New tab", R.drawable.ic_plus) { openTab(null) },
+            MenuItem("Container tab", R.drawable.ic_layers) { pickContainer() },
+            MenuItem(if (splitPair == null) "Split screen" else "Unsplit", R.drawable.ic_split, splitPair != null) {
+                if (splitPair == null) startSplit() else { splitPair = null; layoutTabs(); updateBar() }
+            },
+            MenuItem("Send to device", R.drawable.ic_send_device) { t?.let { pickDevice(it) } },
+            MenuItem("Shields & VPN", R.drawable.ic_shield, shieldsOn) { showShields() },
+            MenuItem("Passwords", R.drawable.ic_key) { showPasswords() },
+            MenuItem("Feeds", R.drawable.ic_rss) { showFeeds() },
+            MenuItem("Collections", R.drawable.ic_bookmark) { showCollections() },
+            MenuItem("Find in page", R.drawable.ic_search) { openFind() },
+            MenuItem("Desktop site", R.drawable.ic_desktop, t?.desktop == true) { t?.let { toggleDesktop(it) } },
+            MenuItem("Speed dial", R.drawable.ic_star) {
+                if (onPage) { val d = store.dials(); d += Dial(t!!.title.take(20), t.url); store.saveDials(d); toast("Added to speed dial") }
+            },
+            MenuItem("Share", R.drawable.ic_share) {
+                if (onPage) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t!!.url), "Share"))
+            },
+            MenuItem("Sync", R.drawable.ic_sync, store.syncOn) { showSync() },
+            MenuItem("Mail", R.drawable.ic_mail) {
+                AlertDialog.Builder(this).setTitle("Mail").setItems(MAIL.map { it.first }.toTypedArray()) { _, i -> openTab(MAIL[i].second) }.show()
+            },
+            MenuItem("Reload", R.drawable.ic_reload) { active?.webView?.reload() },
+            MenuItem("Settings", R.drawable.ic_settings) { showSettings() }
+        )
+
+        val grid = GridLayout(this).apply { columnCount = 4 }
+        for (item in items) {
+            val tile = vbox().apply {
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_tile)
+                setPadding(dp(4), dp(14), dp(4), dp(12))
+                isClickable = true
+                contentDescription = item.label
+                setOnClickListener { dialog?.dismiss(); item.action() }
+            }
+            tile.addView(ImageView(this).apply {
+                setImageResource(item.icon)
+                setColorFilter(getColor(if (item.on) R.color.lime else R.color.text))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            tile.addView(label(item.label, 11f, getColor(R.color.muted)).apply {
+                gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+            grid.addView(tile, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply {
+                width = 0
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            })
+        }
+        box.add(grid, dp(16))
+        val dlg = sheet(box)
+        dialog = dlg
+        dlg.show()
+    }
+
+    private fun pickContainer() {
+        val ids = CONTAINERS.keys.toList()
+        AlertDialog.Builder(this).setTitle("New container tab")
+            .setItems(ids.map { CONTAINERS.getValue(it).first }.toTypedArray()) { _, i ->
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+                    toast("Update Android System WebView to keep containers separate")
+                openTab(null, container = ids[i])
+            }.show()
+    }
+
+    // ---------------------------------------------------------------- find in page & desktop site
+
+    private fun openFind() {
+        if (active?.webView == null) return
+        findBar.visibility = View.VISIBLE
+        findInput.setText("")
+        findCount.text = ""
+        findInput.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun closeFind() {
+        active?.webView?.clearMatches()
+        findBar.visibility = View.GONE
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(findInput.windowToken, 0)
+        findViewById<View>(R.id.root).requestFocus()
+    }
+
+    private fun toggleDesktop(t: Tab) {
+        val wv = t.webView ?: return
+        t.desktop = !t.desktop
+        val mobile = (wv.tag as? String) ?: wv.settings.userAgentString
+        wv.settings.userAgentString = if (t.desktop)
+            mobile.replace(Regex("\\(Linux; Android[^)]*\\)"), "(X11; Linux x86_64)").replace(" Mobile", "")
+        else mobile
+        wv.reload()
+        toast(if (t.desktop) "Desktop site" else "Mobile site")
+    }
+
+    /** Saves a small picture of the page for the tab switcher. */
+    private fun capture(t: Tab) {
+        val wv = t.webView ?: return
+        if (wv.width <= 0 || wv.height <= 0) return
+        try {
+            val scale = 0.4f
+            val bmp = Bitmap.createBitmap((wv.width * scale).toInt(), (wv.height * scale).toInt(), Bitmap.Config.RGB_565)
+            val c = Canvas(bmp)
+            c.scale(scale, scale)
+            c.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+            wv.draw(c)
+            t.thumb = bmp
+        } catch (_: Throwable) { }
     }
 
     // ---------------------------------------------------------------- tabs & workspaces screen
 
     private fun showTabs() {
+        active?.let { capture(it) }
         val d = Dialog(this, R.style.Bruhza_Full)
         val root = vbox()
         root.padForSystemBars(dp(16))
@@ -769,82 +914,120 @@ class MainActivity : ComponentActivity() {
 
         fun render() {
             root.removeAllViews()
+            val mine = tabs.filter { it.ws == store.activeWs }
+
             val head = hbox()
-            head.addView(label("Tabs", 24f, bold = true), lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            head.addView(ImageButton(this).apply {
-                setImageResource(R.drawable.ic_close)
-                setColorFilter(getColor(R.color.muted))
-                setBackgroundColor(Color.TRANSPARENT)
-                contentDescription = "Close tabs"
-                setOnClickListener { d.dismiss() }
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            head.addView(label("Tabs", 26f, bold = true))
+            head.addView(label("  ${mine.size}", 26f, getColor(R.color.dim)), lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            head.addView(TextView(this).apply {
+                text = "Done"; textSize = 15f; setTextColor(getColor(R.color.lime)); setTypeface(typeface, android.graphics.Typeface.BOLD)
+                gravity = Gravity.CENTER; minWidth = dp(64); minHeight = dp(48)
+                isClickable = true; setOnClickListener { d.dismiss() }
+            })
             root.add(head)
 
-            // workspace chips (Opera-style workspaces)
+            // workspaces as an underlined segmented row (Opera-style workspaces)
             val chips = hbox()
             for (w in workspaces) {
-                val n = tabs.count { it.ws == w.id }
-                val c = chip("${w.name} · $n", w.id == store.activeWs) { store.activeWs = w.id; render() }
-                c.setOnLongClickListener {
-                    if (workspaces.size > 1) AlertDialog.Builder(this)
-                        .setTitle("Delete ${w.name}?")
-                        .setMessage("Its tabs move to ${workspaces.first { it.id != w.id }.name}.")
-                        .setPositiveButton("Delete") { _, _ ->
-                            val fallback = workspaces.first { it.id != w.id }.id
-                            tabs.filter { it.ws == w.id }.forEach { it.ws = fallback }
-                            workspaces.remove(w)
-                            store.saveWorkspaces(workspaces)
-                            if (store.activeWs == w.id) store.activeWs = fallback
-                            render()
-                        }
-                        .setNegativeButton("Cancel", null).show()
-                    true
+                val on = w.id == store.activeWs
+                val tv = TextView(this).apply {
+                    text = w.name; textSize = 14f
+                    setTextColor(getColor(if (on) R.color.text else R.color.muted))
+                    if (on) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    gravity = Gravity.CENTER; minHeight = dp(44)
+                    setPadding(dp(2), 0, dp(2), 0)
+                    isClickable = true
+                    setOnClickListener { store.activeWs = w.id; render() }
+                    setOnLongClickListener {
+                        if (workspaces.size > 1) AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Delete ${w.name}?")
+                            .setMessage("Its tabs move to ${workspaces.first { it.id != w.id }.name}.")
+                            .setPositiveButton("Delete") { _, _ ->
+                                val fallback = workspaces.first { it.id != w.id }.id
+                                tabs.filter { it.ws == w.id }.forEach { it.ws = fallback }
+                                workspaces.remove(w)
+                                store.saveWorkspaces(workspaces)
+                                if (store.activeWs == w.id) store.activeWs = fallback
+                                render()
+                            }.setNegativeButton("Cancel", null).show()
+                        true
+                    }
                 }
-                chips.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+                val col = vbox().apply { gravity = Gravity.CENTER_HORIZONTAL }
+                col.addView(tv)
+                col.addView(View(this).apply { setBackgroundColor(if (on) getColor(R.color.lime) else Color.TRANSPARENT) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)))
+                chips.addView(col, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(22) })
             }
-            chips.addView(chip("+ Workspace") {
-                val name = field("Workspace name")
-                AlertDialog.Builder(this).setTitle("New workspace").setView(vbox(dp(20)).apply { addView(name) })
-                    .setPositiveButton("Add") { _, _ ->
-                        val n = name.text.toString().trim().ifEmpty { "Space ${workspaces.size + 1}" }.take(24)
-                        val w = Workspace("ws" + System.currentTimeMillis().toString(36), n, PALETTE[workspaces.size % PALETTE.size])
-                        workspaces += w
-                        store.saveWorkspaces(workspaces)
-                        store.activeWs = w.id
-                        render()
-                    }.setNegativeButton("Cancel", null).show()
+            chips.addView(TextView(this).apply {
+                text = "+"; textSize = 20f; setTextColor(getColor(R.color.muted)); gravity = Gravity.CENTER
+                minWidth = dp(44); minHeight = dp(44); contentDescription = "New workspace"; isClickable = true
+                setOnClickListener {
+                    val name = field("Workspace name")
+                    AlertDialog.Builder(this@MainActivity).setTitle("New workspace").setView(vbox(dp(20)).apply { addView(name) })
+                        .setPositiveButton("Add") { _, _ ->
+                            val n = name.text.toString().trim().ifEmpty { "Space ${workspaces.size + 1}" }.take(24)
+                            val w = Workspace("ws" + System.currentTimeMillis().toString(36), n, PALETTE[workspaces.size % PALETTE.size])
+                            workspaces += w
+                            store.saveWorkspaces(workspaces)
+                            store.activeWs = w.id
+                            render()
+                        }.setNegativeButton("Cancel", null).show()
+                }
             })
-            root.add(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, dp(12))
+            root.add(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, dp(8))
 
-            // tab cards (Edge-style: sleeping tabs are dimmed)
+            // tab cards with a picture of each page
             val grid = GridLayout(this).apply { columnCount = 2 }
-            val mine = tabs.filter { it.ws == store.activeWs }
             if (mine.isEmpty()) root.add(label("No tabs in this workspace yet.", 14f, getColor(R.color.muted)), dp(24))
             for (t in mine) {
-                val card = vbox(dp(12)).apply {
+                val card = FrameLayout(this).apply {
                     setBackgroundResource(if (t == active) R.drawable.bg_card_on else R.drawable.bg_card)
-                    alpha = if (t.asleep && t != active) 0.6f else 1f
+                    clipToOutline = true
                     isClickable = true
                     contentDescription = t.title
+                    setPadding(if (t == active) dp(2) else dp(1), if (t == active) dp(2) else dp(1), if (t == active) dp(2) else dp(1), if (t == active) dp(2) else dp(1))
                 }
-                val top = hbox()
-                top.addView(label(t.title, 13f, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                top.addView(ImageButton(this).apply {
+                val thumb = t.thumb
+                if (thumb != null && !t.asleep) {
+                    card.addView(ImageView(this).apply {
+                        setImageBitmap(thumb)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                } else {
+                    // no picture yet (new or sleeping tab): a big letter for the site
+                    val host = if (isNewTab(t.url)) "Bruhza" else (Uri.parse(t.url).host ?: "?").removePrefix("www.")
+                    card.addView(label(host.take(1).uppercase(), 44f, getColor(if (t.asleep) R.color.dim else R.color.lime), true).apply {
+                        gravity = Gravity.CENTER
+                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                }
+                // title strip
+                val strip = hbox().apply {
+                    setBackgroundResource(R.drawable.bg_title_scrim)
+                    setPadding(dp(10), dp(22), dp(10), dp(10))
+                }
+                t.icon?.let { ic -> strip.addView(ImageView(this).apply { setImageBitmap(ic) }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) }) }
+                val txt = vbox()
+                txt.addView(label(if (isNewTab(t.url)) "New tab" else t.title, 13f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                val sub = when {
+                    t.asleep && t != active -> "Sleeping"
+                    t.container != null -> CONTAINERS[t.container]?.first ?: ""
+                    else -> if (isNewTab(t.url)) "" else (Uri.parse(t.url).host ?: "").removePrefix("www.")
+                }
+                if (sub.isNotEmpty()) txt.addView(label(sub, 11f, t.container?.let { CONTAINERS[it]?.second } ?: getColor(R.color.muted)).apply { maxLines = 1 })
+                strip.addView(txt, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                card.addView(strip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+                // close button
+                card.addView(ImageButton(this).apply {
                     setImageResource(R.drawable.ic_close)
-                    setColorFilter(getColor(R.color.muted))
-                    setBackgroundColor(Color.TRANSPARENT)
+                    setColorFilter(getColor(R.color.text))
+                    setBackgroundResource(R.drawable.bg_circle_dark)
+                    setPadding(dp(7), dp(7), dp(7), dp(7))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
                     contentDescription = "Close ${t.title}"
                     setOnClickListener { closeTab(t); render() }
-                }, LinearLayout.LayoutParams(dp(40), dp(40)))
-                card.addView(top)
-                val host = if (isNewTab(t.url)) "Bruhza" else (Uri.parse(t.url).host ?: t.url)
-                card.add(label(host, 12f, getColor(R.color.muted)).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, dp(4))
-                if (t.asleep && t != active) card.add(label("Sleeping", 12f, getColor(R.color.dim)).apply {
-                    setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_moon, 0, 0, 0)
-                    compoundDrawablePadding = dp(6)
-                    compoundDrawableTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.dim))
-                    gravity = Gravity.CENTER_VERTICAL
-                }, dp(8))
+                }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(8), dp(8), 0) })
+
                 card.setOnClickListener { show(t); d.dismiss() }
                 card.setOnLongClickListener {
                     val others = workspaces.filter { it.id != t.ws }
@@ -855,21 +1038,35 @@ class MainActivity : ComponentActivity() {
                 }
                 grid.addView(card, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply {
                     width = 0
-                    height = dp(124)
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                    height = dp(230)
+                    setMargins(dp(5), dp(5), dp(5), dp(5))
                 })
             }
-            root.add(ScrollView(this).apply { addView(grid) }, dp(12), lp(h = 0, weight = 1f))
+            root.add(ScrollView(this).apply { addView(grid); isVerticalScrollBarEnabled = false }, dp(10), lp(h = 0, weight = 1f))
 
-            val bottom = hbox()
-            bottom.addView(button("Sleep idle tabs") {
-                tabs.filter { it != active }.forEach { sleep(it) }
-                toast("Background tabs are asleep")
-                render()
+            // bottom: sleep idle tabs, and a big new-tab button
+            val bottom = hbox().apply { minimumHeight = dp(64) }
+            bottom.addView(TextView(this).apply {
+                text = "Sleep idle tabs"; textSize = 14f; setTextColor(getColor(R.color.muted))
+                setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_moon, 0, 0, 0)
+                compoundDrawablePadding = dp(8)
+                compoundDrawableTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.muted))
+                gravity = Gravity.CENTER_VERTICAL; minHeight = dp(48); isClickable = true
+                setOnClickListener {
+                    tabs.filter { it != active }.forEach { sleep(it) }
+                    toast("Background tabs are asleep")
+                    render()
+                }
             }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            bottom.addView(View(this), LinearLayout.LayoutParams(dp(10), 1))
-            bottom.addView(button("+ New tab", primary = true) { openTab(null); d.dismiss() }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            root.add(bottom, dp(12))
+            bottom.addView(ImageButton(this).apply {
+                setImageResource(R.drawable.ic_plus)
+                setColorFilter(getColor(R.color.ink))
+                setBackgroundResource(R.drawable.bg_fab)
+                contentDescription = "New tab"
+                elevation = dp(4).toFloat()
+                setOnClickListener { openTab(null); d.dismiss() }
+            }, LinearLayout.LayoutParams(dp(56), dp(56)))
+            root.add(bottom, dp(8))
         }
         render()
         d.setOnDismissListener { updateBar() }
