@@ -266,6 +266,19 @@ class MainActivity : ComponentActivity() {
         findViewById<View>(R.id.aiBtn).setOnClickListener { showAi() }
         findViewById<View>(R.id.tabsBtn).setOnClickListener { showTabs() }
         findViewById<View>(R.id.menuBtn).setOnClickListener { showMenu(it) }
+        // Swipe the island left or right to move between workspaces.
+        val swipe = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                val start = e1 ?: return false
+                val dx = e2.x - start.x
+                if (address.hasFocus() || Math.abs(dx) < dp(60) || Math.abs(vx) < Math.abs(vy) * 1.5f) return false
+                switchSpace(if (dx < 0) 1 else -1)
+                return true
+            }
+        })
+        val swipeListener = View.OnTouchListener { _, ev -> swipe.onTouchEvent(ev); false }
+        address.setOnTouchListener(swipeListener)
+        findViewById<View>(R.id.island).setOnTouchListener { _, ev -> swipe.onTouchEvent(ev) }
         shieldBtn.setOnClickListener { showShields() }
         vpnBadge.setOnClickListener { showShields() }
 
@@ -345,6 +358,7 @@ class MainActivity : ComponentActivity() {
             .put("today", store.todayBlocked + pendingBlocked)
             .put("total", store.totalBlocked + pendingBlocked)
             .put("vpn", store.vpnOn && store.vpnProxy.isNotBlank())
+            .put("accent", String.format("#%06X", accent() and 0xFFFFFF))
         // "Open on your Mac": the most recently seen other device's tabs
         if (store.syncOn) devices().maxByOrNull { it.optLong("seen") }?.let { dev ->
             val all = dev.optJSONArray("tabs") ?: JSONArray()
@@ -369,6 +383,7 @@ class MainActivity : ComponentActivity() {
         splitPair?.let { if (t != it.first && t != it.second) splitPair = null }
         layoutTabs()
         updateBar()
+        setIsland(false)
         saveTabs()
     }
 
@@ -498,6 +513,10 @@ class MainActivity : ComponentActivity() {
             false
         }
         wv.setBackgroundColor(getColor(R.color.bg))
+        wv.setOnScrollChangeListener { _, _, y, _, oldY ->
+            if (tab != active) return@setOnScrollChangeListener
+            if (y > oldY + dp(6)) setIsland(true) else if (y < oldY - dp(6) || y < dp(40)) setIsland(false)
+        }
         wv.setFindListener { active, count, done ->
             if (done) findCount.text = if (count == 0) "0" else "${active + 1}/$count"
         }
@@ -576,6 +595,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 tab.limitShown = false
+                if (tab == active) setIsland(false)
                 val u = Uri.parse(url)
                 if (u.host == ASSET_HOST && u.path == "/go") {
                     navigate(tab, u.getQueryParameter("q") ?: "")
@@ -791,6 +811,45 @@ class MainActivity : ComponentActivity() {
         val n = tabs.count { it.ws == store.activeWs }
         tabsCount.text = if (n > 99) ":D" else n.toString()
         findViewById<View>(R.id.tabsBtn).contentDescription = "Tabs: $n open"
+        applySpaceColour()
+    }
+
+    // ---------------------------------------------------------------- island bar + space colours
+
+    /** The active workspace's colour. It tints the island outline, the AI button and the tab switcher. */
+    private fun accent(): Int = workspaces.firstOrNull { it.id == store.activeWs }?.color ?: getColor(R.color.lime)
+
+    private fun applySpaceColour() {
+        val c = accent()
+        findViewById<View>(R.id.island).background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(999).toFloat()
+            setColor(0xF2141416.toInt())
+            setStroke(dp(2) * 3 / 4 + 1, c)
+        }
+        findViewById<View>(R.id.aiBtn).backgroundTintList = android.content.res.ColorStateList.valueOf(c)
+        progress.progressTintList = android.content.res.ColorStateList.valueOf(c)
+    }
+
+    private var islandHidden = false
+
+    /** Slides the island away while reading, and back when scrolling up or loading a page. */
+    private fun setIsland(hidden: Boolean) {
+        if (hidden && (address.hasFocus() || findBar.visibility == View.VISIBLE || noticeBar.visibility == View.VISIBLE)) return
+        if (hidden == islandHidden) return
+        islandHidden = hidden
+        val bar = findViewById<View>(R.id.bottomBar)
+        bar.animate().translationY(if (hidden) bar.height.toFloat() + dp(24) else 0f).setDuration(180).start()
+    }
+
+    /** Moves to the next or previous workspace, showing its most recent tab. */
+    private fun switchSpace(step: Int) {
+        if (workspaces.size < 2) return
+        val i = workspaces.indexOfFirst { it.id == store.activeWs }.coerceAtLeast(0)
+        val w = workspaces[(i + step + workspaces.size) % workspaces.size]
+        store.activeWs = w.id
+        val last = tabs.filter { it.ws == w.id }.maxByOrNull { it.lastActive }
+        if (last != null) show(last) else openTab(null, w.id)
+        toast(w.name)
     }
 
     private fun hideKeyboard() {
@@ -848,6 +907,7 @@ class MainActivity : ComponentActivity() {
             MenuItem("Mail", R.drawable.ic_mail) {
                 AlertDialog.Builder(this).setTitle("Mail").setItems(MAIL.map { it.first }.toTypedArray()) { _, i -> openTab(MAIL[i].second) }.show()
             },
+            MenuItem("Forward", R.drawable.ic_forward) { active?.webView?.let { if (it.canGoForward()) it.goForward() } },
             MenuItem("Reload", R.drawable.ic_reload) { active?.webView?.reload() },
             MenuItem("Settings", R.drawable.ic_settings) { showSettings() }
         )
@@ -1086,6 +1146,104 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- tabs & workspaces screen
 
+    /** One card in the tab stack: a header with the site and a close button, then a picture of the page. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun tabCard(t: Tab, index: Int, dialog: Dialog, refresh: () -> Unit): View {
+        val on = t == active
+        val card = vbox().apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(getColor(R.color.surface))
+                if (on) setStroke(dp(2), accent())
+            }
+            clipToOutline = true
+            elevation = dp(6 + index * 2).toFloat()
+            contentDescription = t.title
+            isClickable = true
+        }
+        // header
+        val head = hbox().apply { setPadding(dp(16), 0, dp(6), 0); minimumHeight = dp(58) }
+        val icon = ImageView(this).apply {
+            if (t.icon != null) setImageBitmap(t.icon) else { setImageResource(R.drawable.ic_globe); setColorFilter(getColor(R.color.muted)) }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        head.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) })
+        val txt = vbox()
+        txt.addView(label(if (isNewTab(t.url)) "New tab" else t.title, 14f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        val sub = when {
+            t.asleep && !on -> "Sleeping"
+            t.container != null -> CONTAINERS[t.container]?.first ?: ""
+            isNewTab(t.url) -> "Bruhza"
+            else -> (Uri.parse(t.url).host ?: "").removePrefix("www.")
+        }
+        txt.addView(label(sub, 11f, t.container?.let { CONTAINERS[it]?.second } ?: getColor(R.color.muted)).apply { maxLines = 1 })
+        head.addView(txt, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        head.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(getColor(R.color.muted))
+            background = null
+            contentDescription = "Close ${t.title}"
+            setOnClickListener { closeTab(t); refresh() }
+        }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        card.addView(head)
+        // page picture
+        val pic = FrameLayout(this).apply { setBackgroundColor(getColor(R.color.bar)) }
+        val thumb = t.thumb
+        if (thumb != null && !t.asleep) {
+            pic.addView(ImageView(this).apply {
+                setImageBitmap(thumb)
+                scaleType = ImageView.ScaleType.MATRIX
+                imageMatrix = android.graphics.Matrix().apply { val sc = resources.displayMetrics.widthPixels.toFloat() / thumb.width; setScale(sc, sc) }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        } else {
+            val host = if (isNewTab(t.url)) "Bruhza" else (Uri.parse(t.url).host ?: "?").removePrefix("www.")
+            pic.addView(label(host.take(1).uppercase(), 56f, if (t.asleep) getColor(R.color.dim) else accent(), true).apply { gravity = Gravity.CENTER },
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        card.addView(pic, lp(h = 0, weight = 1f))
+
+        // gestures: tap opens, sideways drag closes, long-press offers split and move
+        val gd = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean { show(t); dialog.dismiss(); return true }
+            override fun onLongPress(e: MotionEvent) {
+                val others = workspaces.filter { it.id != t.ws }
+                val choices = mutableListOf<Pair<String, () -> Unit>>()
+                if (t != active && active != null) choices += "Split screen with current tab" to {
+                    splitPair = active!! to t; layoutTabs(); updateBar(); dialog.dismiss()
+                }
+                others.forEach { w -> choices += "Move to ${w.name}" to { t.ws = w.id; saveTabs(); refresh() } }
+                choices += "Close" to { closeTab(t); refresh() }
+                AlertDialog.Builder(this@MainActivity).setTitle(t.title)
+                    .setItems(choices.map { it.first }.toTypedArray()) { _, i -> choices[i].second() }.show()
+            }
+        })
+        var downX = 0f
+        var dragging = false
+        card.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = ev.rawX; dragging = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - downX
+                    if (!dragging && Math.abs(dx) > dp(16)) { dragging = true; v.parent.requestDisallowInterceptTouchEvent(true) }
+                    if (dragging) { v.translationX = dx; v.alpha = 1f - Math.min(1f, Math.abs(dx) / v.width) * 0.7f }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) {
+                    val dx = v.translationX
+                    if (Math.abs(dx) > v.width / 3f && ev.actionMasked == MotionEvent.ACTION_UP) {
+                        v.animate().translationX(if (dx > 0) v.width.toFloat() else -v.width.toFloat()).alpha(0f).setDuration(150)
+                            .withEndAction { closeTab(t); refresh() }.start()
+                    } else v.animate().translationX(0f).alpha(1f).setDuration(150).start()
+                    dragging = false
+                    return@setOnTouchListener true
+                }
+            }
+            if (dragging) true else gd.onTouchEvent(ev)
+        }
+        return card
+    }
+
     private fun showTabs() {
         active?.let { capture(it) }
         val d = Dialog(this, R.style.Bruhza_Full)
@@ -1101,7 +1259,7 @@ class MainActivity : ComponentActivity() {
             head.addView(label("Tabs", 26f, bold = true))
             head.addView(label("  ${mine.size}", 26f, getColor(R.color.dim)), lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             head.addView(TextView(this).apply {
-                text = "Done"; textSize = 15f; setTextColor(getColor(R.color.lime)); setTypeface(typeface, android.graphics.Typeface.BOLD)
+                text = "Done"; textSize = 15f; setTextColor(accent()); setTypeface(typeface, android.graphics.Typeface.BOLD)
                 gravity = Gravity.CENTER; minWidth = dp(64); minHeight = dp(48)
                 isClickable = true; setOnClickListener { d.dismiss() }
             })
@@ -1113,7 +1271,7 @@ class MainActivity : ComponentActivity() {
                 val on = w.id == store.activeWs
                 val tv = TextView(this).apply {
                     text = w.name; textSize = 14f
-                    setTextColor(getColor(if (on) R.color.text else R.color.muted))
+                    setTextColor(if (on) w.color else getColor(R.color.muted))
                     if (on) setTypeface(typeface, android.graphics.Typeface.BOLD)
                     gravity = Gravity.CENTER; minHeight = dp(44)
                     setPadding(dp(2), 0, dp(2), 0)
@@ -1136,7 +1294,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val col = vbox().apply { gravity = Gravity.CENTER_HORIZONTAL }
                 col.addView(tv)
-                col.addView(View(this).apply { setBackgroundColor(if (on) getColor(R.color.lime) else Color.TRANSPARENT) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)))
+                col.addView(View(this).apply { setBackgroundColor(if (on) w.color else Color.TRANSPARENT) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)))
                 chips.addView(col, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(22) })
             }
             chips.addView(TextView(this).apply {
@@ -1157,73 +1315,21 @@ class MainActivity : ComponentActivity() {
             })
             root.add(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, dp(8))
 
-            // tab cards with a picture of each page
-            val grid = GridLayout(this).apply { columnCount = 2 }
-            if (mine.isEmpty()) root.add(label("No tabs in this workspace yet.", 14f, getColor(R.color.muted)), dp(24))
-            for (t in mine) {
-                val card = FrameLayout(this).apply {
-                    setBackgroundResource(if (t == active) R.drawable.bg_card_on else R.drawable.bg_card)
-                    clipToOutline = true
-                    isClickable = true
-                    contentDescription = t.title
-                    setPadding(if (t == active) dp(2) else dp(1), if (t == active) dp(2) else dp(1), if (t == active) dp(2) else dp(1), if (t == active) dp(2) else dp(1))
-                }
-                val thumb = t.thumb
-                if (thumb != null && !t.asleep) {
-                    card.addView(ImageView(this).apply {
-                        setImageBitmap(thumb)
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                } else {
-                    // no picture yet (new or sleeping tab): a big letter for the site
-                    val host = if (isNewTab(t.url)) "Bruhza" else (Uri.parse(t.url).host ?: "?").removePrefix("www.")
-                    card.addView(label(host.take(1).uppercase(), 44f, getColor(if (t.asleep) R.color.dim else R.color.lime), true).apply {
-                        gravity = Gravity.CENTER
-                    }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                }
-                // title strip
-                val strip = hbox().apply {
-                    setBackgroundResource(R.drawable.bg_title_scrim)
-                    setPadding(dp(10), dp(22), dp(10), dp(10))
-                }
-                t.icon?.let { ic -> strip.addView(ImageView(this).apply { setImageBitmap(ic) }, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(8) }) }
-                val txt = vbox()
-                txt.addView(label(if (isNewTab(t.url)) "New tab" else t.title, 13f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-                val sub = when {
-                    t.asleep && t != active -> "Sleeping"
-                    t.container != null -> CONTAINERS[t.container]?.first ?: ""
-                    else -> if (isNewTab(t.url)) "" else (Uri.parse(t.url).host ?: "").removePrefix("www.")
-                }
-                if (sub.isNotEmpty()) txt.addView(label(sub, 11f, t.container?.let { CONTAINERS[it]?.second } ?: getColor(R.color.muted)).apply { maxLines = 1 })
-                strip.addView(txt, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                card.addView(strip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-                // close button
-                card.addView(ImageButton(this).apply {
-                    setImageResource(R.drawable.ic_close)
-                    setColorFilter(getColor(R.color.text))
-                    setBackgroundResource(R.drawable.bg_circle_dark)
-                    setPadding(dp(7), dp(7), dp(7), dp(7))
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    contentDescription = "Close ${t.title}"
-                    setOnClickListener { closeTab(t); render() }
-                }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(8), dp(8), 0) })
-
-                card.setOnClickListener { show(t); d.dismiss() }
-                card.setOnLongClickListener {
-                    val others = workspaces.filter { it.id != t.ws }
-                    if (others.isNotEmpty()) AlertDialog.Builder(this).setTitle("Move tab to…")
-                        .setItems(others.map { it.name }.toTypedArray()) { _, i -> t.ws = others[i].id; saveTabs(); render() }
-                        .show()
-                    true
-                }
-                grid.addView(card, GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f)).apply {
-                    width = 0
-                    height = dp(230)
-                    setMargins(dp(5), dp(5), dp(5), dp(5))
-                })
-            }
-            root.add(ScrollView(this).apply { addView(grid); isVerticalScrollBarEnabled = false }, dp(10), lp(h = 0, weight = 1f))
+            // Card stack: tabs as overlapping page cards. Tap to open, swipe sideways to close,
+            // long-press to split screen or move to another workspace.
+            val stack = vbox().apply { clipChildren = false; clipToPadding = false; setPadding(0, dp(4), 0, dp(24)) }
+            if (mine.isEmpty()) root.add(label("No tabs in this space yet. Tap + to open one.", 14f, getColor(R.color.muted)), dp(24))
+            val cardH = dp(400)
+            val peek = dp(118)
+            mine.forEachIndexed { i, t -> stack.addView(tabCard(t, i, d) { render() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH).apply {
+                if (i > 0) topMargin = peek - cardH
+            }) }
+            val scroll = ScrollView(this).apply { addView(stack); isVerticalScrollBarEnabled = false; clipChildren = false }
+            root.add(scroll, dp(12), lp(h = 0, weight = 1f))
+            // open at the active card, so it is the one fully in view
+            val at = mine.indexOf(active).coerceAtLeast(0)
+            scroll.post { scroll.scrollTo(0, (at * peek - dp(40)).coerceAtLeast(0)) }
+            if (mine.size > 1) root.add(label("Swipe a card sideways to close it · long-press to split", 11f, getColor(R.color.dim)).apply { gravity = Gravity.CENTER }, dp(6))
 
             // bottom: sleep idle tabs, and a big new-tab button
             val bottom = hbox().apply { minimumHeight = dp(64) }
@@ -1243,6 +1349,7 @@ class MainActivity : ComponentActivity() {
                 setImageResource(R.drawable.ic_plus)
                 setColorFilter(getColor(R.color.ink))
                 setBackgroundResource(R.drawable.bg_fab)
+                backgroundTintList = android.content.res.ColorStateList.valueOf(accent())
                 contentDescription = "New tab"
                 elevation = dp(4).toFloat()
                 setOnClickListener { openTab(null); d.dismiss() }

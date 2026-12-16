@@ -49,6 +49,14 @@ function render() {
   const a = S.active || {};
   const container = S.containers.find(c => c.id === a.container);
 
+  // Space colours: the active workspace's colour becomes the accent across the whole interface.
+  const ws = S.workspaces.find(w => w.id === S.activeWs);
+  if (ws && /^#[0-9a-f]{6}$/i.test(ws.color)) {
+    const root = document.documentElement.style;
+    root.setProperty('--lime', ws.color);
+    root.setProperty('--lime-soft', ws.color + '1F');
+  }
+
   // toolbar
   $('#back').disabled = !a.canBack;
   $('#forward').disabled = !a.canForward;

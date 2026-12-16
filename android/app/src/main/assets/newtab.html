@@ -7,19 +7,19 @@
 <style>
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 body { margin: 0; background: #0A0A0B; color: #F2F2F3; font: 15px/1.4 system-ui, -apple-system, Roboto, sans-serif; }
-main { min-height: 100vh; padding: 12vh 22px 28px; display: flex; flex-direction: column; gap: 26px; max-width: 560px; margin: 0 auto; }
+main { box-sizing: border-box; min-height: 100vh; padding: 12vh 22px 110px; display: flex; flex-direction: column; gap: 26px; max-width: 560px; margin: 0 auto; }
 .brand { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .brand img { width: 76px; height: 76px; border-radius: 22px; }
 .brand h1 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
 .brand p { margin: -6px 0 0; color: #7C7C84; font-size: 13px; }
 form { display: flex; align-items: center; gap: 12px; height: 54px; padding: 0 18px; border-radius: 27px; background: #141416; border: 1px solid #1F1F22; }
-form:focus-within { border-color: #D4F20A; }
+form:focus-within { border-color: var(--accent, #D4F20A); }
 form svg { width: 18px; height: 18px; flex-shrink: 0; fill: none; stroke: #7C7C84; stroke-width: 2; stroke-linecap: round; }
 input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: inherit; font: inherit; font-size: 16px; }
 input::placeholder { color: #7C7C84; }
 .dials { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 8px; }
 .dial { display: flex; flex-direction: column; align-items: center; gap: 8px; color: #A8A8B0; text-decoration: none; font-size: 12px; }
-.tile { width: 56px; height: 56px; border-radius: 18px; background: #141416; display: flex; align-items: center; justify-content: center; overflow: hidden; font-weight: 700; font-size: 20px; color: #D4F20A; }
+.tile { width: 56px; height: 56px; border-radius: 18px; background: #141416; display: flex; align-items: center; justify-content: center; overflow: hidden; font-weight: 700; font-size: 20px; color: var(--accent, #D4F20A); }
 .tile img { width: 100%; height: 100%; object-fit: cover; }
 .tile img.small { width: 28px; height: 28px; object-fit: contain; }
 .dial span:last-child { max-width: 72px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -28,8 +28,8 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #7C7C84; letter-
 .list a span { font-size: 12px; color: #5A5A62; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list a b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stats { margin-top: auto; text-align: center; color: #5A5A62; font-size: 12px; }
-.stats b { color: #D4F20A; font-weight: 600; }
-.vpn { display: none; align-self: center; padding: 4px 12px; border-radius: 999px; background: #1E2207; color: #D4F20A; font-size: 12px; font-weight: 600; }
+.stats b { color: var(--accent, #D4F20A); font-weight: 600; }
+.vpn { display: none; align-self: center; padding: 4px 12px; border-radius: 999px; background: #1E2207; color: var(--accent, #D4F20A); font-size: 12px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -47,6 +47,7 @@ h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #7C7C84; letter-
 <script>
 let d = { dials: [], today: 0, total: 0, vpn: false, remote: null };
 try { d = Object.assign(d, JSON.parse(new URLSearchParams(location.search).get('d') || '{}')); } catch (e) {}
+if (/^#[0-9A-Fa-f]{6}$/.test(d.accent || '')) document.documentElement.style.setProperty('--accent', d.accent);
 const h = new Date().getHours();
 document.getElementById('hello').textContent = h < 5 ? 'Up late?' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 document.getElementById('today').textContent = d.today.toLocaleString();

@@ -34,6 +34,9 @@ A private, fast browser for **Mac** and **Android** that takes the standout feat
 | **Extra** | Archived copy | ✅ Opens the Internet Archive's saved copy of a page | ✅ |
 | **Focus** | Daily site time limits | ✅ Set 15 to 120 minutes a day per site from View → Site Time Limit | ✅ Commands → Time limit |
 | **Sync** | Folder sync | ✅ Use a folder in iCloud Drive or Dropbox instead of a server | ✅ Pick a folder from Sync |
+| **Design** | Island bar | — | ✅ The page fills the screen; a floating pill slides away while you read |
+| **Design** | Space colours | ✅ The workspace colour tints the whole interface | ✅ Tints the pill, AI button, tab switcher and new tab page; swipe the pill to switch spaces |
+| **Design** | Card stack tabs | — | ✅ Tabs as stacked page cards: swipe sideways to close, long-press to split |
 
 ```
 mac/           Electron app (Chromium engine)
