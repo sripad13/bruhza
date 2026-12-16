@@ -23,6 +23,15 @@ A private, fast browser for **Mac** and **Android** that takes the standout feat
 | **Opera** | Sidebar messengers | ✅ WhatsApp, Telegram, Messenger, YouTube Music | — |
 | **Opera** | Workspaces, speed dial | ✅ | ✅ |
 | **Opera** | VPN | ✅ Routes through your VPN provider's server | ✅ |
+| **Arc / Yalqen** | Command menu | ✅ ⇧⌘P: every page tool and browser action in one list | ✅ Commands in the ⋮ menu, with search |
+| **Arc / Yalqen** | Reader view | ✅ ⇧⌘R: the article alone, in a reading font | ✅ |
+| **Arc / Yalqen** | Dark page | ✅ ⇧⌘D: darkens any page | ✅ |
+| **Arc / Yalqen** | Read aloud | ✅ ⌥⌘A: reads the article with the system voice | ✅ Where the WebView supports speech |
+| **Arc / Yalqen** | Video speed | ✅ 1×, 2× or 4× on any site, including the next video | ✅ |
+| **Arc / Yalqen** | Saved sessions | ✅ Save the open pages as a named set and restore it later | ✅ |
+| **Arc / Yalqen** | Bookmark import | ✅ Chrome, Brave or Edge bookmarks into Collections | — |
+| **Extra** | Clean links | ✅ Strips tracking codes such as `utm_` and `fbclid` on navigation | ✅ |
+| **Extra** | Archived copy | ✅ Opens the Internet Archive's saved copy of a page | ✅ |
 
 ```
 mac/           Electron app (Chromium engine)
@@ -49,6 +58,10 @@ npm run dist:mac     # build a .dmg for Apple silicon and Intel
 | ⌘K | Bruhza AI |
 | ⌥⌘P / ⌥⌘R | Passwords / Feeds |
 | ⇧⌘H | Send the page to your devices |
+| ⇧⌘P | Command menu |
+| ⇧⌘R / ⇧⌘D | Reader view / dark page |
+| ⌥⌘A | Read aloud |
+| ⇧⌘U | Find an archived copy of the page |
 | ⌘D | Save the page to a collection |
 
 **Extensions:** open **Extensions → Get Extensions from Chrome Web Store** and click **Add to Chrome**. Most extensions work, including Dark Reader, password managers and uBlock Origin Lite. A few that need deep Chrome internals may not.

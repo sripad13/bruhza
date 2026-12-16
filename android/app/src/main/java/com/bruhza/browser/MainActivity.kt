@@ -63,6 +63,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -509,6 +512,12 @@ class MainActivity : ComponentActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url
+                // Clean Links: load the same page without tracking codes in the address.
+                val clean = cleanUrl(u.toString())
+                if (request.isForMainFrame && store.cleanLinks && clean != u.toString()) {
+                    view.loadUrl(clean)
+                    return true
+                }
                 if (u.host == ASSET_HOST && u.path == "/go") {
                     navigate(tab, u.getQueryParameter("q") ?: "")
                     return true
@@ -803,6 +812,7 @@ class MainActivity : ComponentActivity() {
             MenuItem("Passwords", R.drawable.ic_key) { showPasswords() },
             MenuItem("Feeds", R.drawable.ic_rss) { showFeeds() },
             MenuItem("Collections", R.drawable.ic_bookmark) { showCollections() },
+            MenuItem("Commands", R.drawable.ic_sparkle) { showCommands() },
             MenuItem("Find in page", R.drawable.ic_search) { openFind() },
             MenuItem("Desktop site", R.drawable.ic_desktop, t?.desktop == true) { t?.let { toggleDesktop(it) } },
             MenuItem("Speed dial", R.drawable.ic_star) {
@@ -860,6 +870,99 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- find in page & desktop site
+
+    // ---------------------------------------------------------------- page tools, sessions, archive, commands
+
+    /** Page tools shared with the Mac app: reader view, dark page, read aloud, video speed. */
+    private val pageTools: String by lazy { assets.open("page-tools.js").bufferedReader().use { it.readText() } }
+
+    private fun runPageTool(expr: String) {
+        val t = active ?: return
+        if (isNewTab(t.url)) { toast("Open a page first"); return }
+        t.webView?.evaluateJavascript("$pageTools;$expr", null)
+    }
+
+    private fun saveSession() {
+        val urls = tabs.filter { it.ws == store.activeWs && !isNewTab(it.url) }.map { it.url }
+        if (urls.isEmpty()) { toast("No pages to save"); return }
+        val name = "Session, " + SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date())
+        store.saveSessions(listOf(SavedSession(name, urls, System.currentTimeMillis())) + store.sessions())
+        toast("Saved $name")
+    }
+
+    private fun restoreSession(s: SavedSession) {
+        s.urls.forEach { openTab(it) }
+    }
+
+    private fun findArchived() {
+        val t = active ?: return
+        if (isNewTab(t.url)) return
+        openTab(ARCHIVE_PREFIX + t.url)
+    }
+
+    private fun copyCleanLink() {
+        val t = active ?: return
+        if (isNewTab(t.url)) return
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("link", cleanUrl(t.url)))
+        toast("Clean link copied")
+    }
+
+    /** One searchable list of everything useful, so the menu grid stays short. */
+    private fun showCommands() {
+        val t = active
+        val all = mutableListOf<Pair<String, () -> Unit>>()
+        var dialog: Dialog? = null
+        fun add(text: String, action: () -> Unit) { all.add(text to { dialog?.dismiss(); action() }) }
+
+        add("New tab") { openTab(null) }
+        add("Save open tabs as session") { saveSession() }
+        store.sessions().take(8).forEach { s -> add("Restore: ${s.name} (${s.urls.size} pages)") { restoreSession(s) } }
+        add("Reader view") { runPageTool("__bruhza.reader()") }
+        add("Dark page on or off") { runPageTool("__bruhza.dark(!__bruhza.status().dark)") }
+        add("Read aloud") { runPageTool("__bruhza.readAloud()") }
+        for (rate in listOf(1, 2, 4)) add("Video speed ${rate}×") { runPageTool("__bruhza.speed($rate)") }
+        add("Find archived copy of this page") { findArchived() }
+        add("Copy clean link") { copyCleanLink() }
+        add(if (store.cleanLinks) "Remove tracking from links: on (turn off)" else "Remove tracking from links: off (turn on)") {
+            store.cleanLinks = !store.cleanLinks
+            toast(if (store.cleanLinks) "Tracking codes will be removed" else "Links left as they are")
+        }
+        add("Find in page") { openFind() }
+        add("Desktop site on or off") { t?.let { toggleDesktop(it) } }
+        add("Shields & VPN") { showShields() }
+        add("Passwords") { showPasswords() }
+        add("Collections") { showCollections() }
+        add("Settings") { showSettings() }
+
+        val box = vbox(dp(18))
+        val search = field("Type a command, e.g. reader or speed", "")
+        box.add(search)
+        val list = vbox()
+        fun render(q: String) {
+            list.removeAllViews()
+            all.filter { it.first.contains(q.trim(), ignoreCase = true) }.forEach { (text, action) ->
+                list.add(label(text, 15f).apply {
+                    minHeight = dp(48)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), 0, dp(14), 0)
+                    setBackgroundResource(R.drawable.bg_tile)
+                    isClickable = true
+                    setOnClickListener { action() }
+                }, dp(6))
+            }
+        }
+        render("")
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) { render(e?.toString() ?: "") }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        box.add(list, dp(12))
+        val dlg = sheet(box)
+        dialog = dlg
+        dlg.show()
+    }
 
     private fun openFind() {
         if (active?.webView == null) return

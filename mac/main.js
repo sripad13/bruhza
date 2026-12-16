@@ -23,6 +23,28 @@ const NEWTAB = 'bruhza://newtab/';
 const TORPAGE = 'bruhza://tor/';
 const UI_DIR = path.join(__dirname, 'ui');
 const WEB_STORE = 'https://chromewebstore.google.com/';
+const ARCHIVE = 'https://web.archive.org/web/';
+// Page tools (reader, dark page, read aloud, video speed) run inside the page; see features/page-tools.js.
+const PAGE_TOOLS = fs.readFileSync(path.join(__dirname, 'features', 'page-tools.js'), 'utf8');
+// Where Chromium-based browsers keep their bookmarks on macOS (Default profile).
+const BOOKMARK_SOURCES = [
+  { name: 'Chrome', dir: path.join('Google', 'Chrome') },
+  { name: 'Brave', dir: path.join('BraveSoftware', 'Brave-Browser') },
+  { name: 'Edge', dir: path.join('Microsoft Edge') }
+];
+// Tracking codes that add nothing to a link's destination.
+const TRACKING_PARAM = /^(utm_[a-z]+|fbclid|gclid|dclid|msclkid|mc_eid|mc_cid|igshid|yclid|mkt_tok|_hsenc|_hsmi|vero_id)$/i;
+function cleanUrl(u) {
+  try {
+    const x = new URL(u);
+    if (!/^https?:$/.test(x.protocol)) return u;
+    let changed = false;
+    for (const k of [...x.searchParams.keys()]) {
+      if (TRACKING_PARAM.test(k)) { x.searchParams.delete(k); changed = true; }
+    }
+    return changed ? x.toString() : u;
+  } catch { return u; }
+}
 const SEARCH_ENGINES = {
   brave: 'https://search.brave.com/search?q=',
   duckduckgo: 'https://duckduckgo.com/?q=',
@@ -63,6 +85,8 @@ const DEFAULTS = {
   savedTabs: [],
   activeByWs: {},
   shields: { enabled: true, allow: [] },
+  cleanLinks: true,
+  sessions: [],
   stats: { total: 0, days: {} },
   vpn: { enabled: false, proxy: '' },
   ai: { key: '', enc: false, model: 'claude-sonnet-5-5' },
@@ -211,6 +235,12 @@ function wireTab(t, wc) {
   wc.on('did-start-navigation', (e, url, inPlace, isMain) => {
     const main = e.isMainFrame ?? isMain; const same = e.isSameDocument ?? inPlace;
     if (main && !same) { t.blocked = 0; t.favicon = ''; push(); }
+  });
+  // Strip tracking codes from links the person clicks or types (Clean Links).
+  wc.on('will-navigate', (e, url) => {
+    if (!store.cleanLinks) return;
+    const clean = cleanUrl(url);
+    if (clean !== url) { e.preventDefault(); wc.loadURL(clean).catch(() => {}); }
   });
   wc.on('did-navigate', (_e, url) => { t.url = url; push(); });
   wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { t.url = url; push(); } });
@@ -384,6 +414,85 @@ function navigateTab(t, text) {
   if (t.view) t.view.webContents.loadURL(t.url).catch(() => {});
   else wake(t);
   push();
+}
+
+// Run a page tool in the active tab, e.g. pageRun('__bruhza.reader()').
+function pageRun(expr) {
+  const t = activeTab();
+  if (!t || !t.view || isInternal(t.url)) return Promise.resolve(null);
+  return t.view.webContents.executeJavaScript(PAGE_TOOLS + ';' + expr).catch(() => null);
+}
+
+function rescueArchive() {
+  const t = activeTab();
+  if (!t || isInternal(t.url)) return;
+  activate(makeTab({ url: ARCHIVE + t.url, ws: t.ws }).id);
+}
+
+function copyCleanLink() {
+  const t = activeTab();
+  if (!t || isInternal(t.url)) return;
+  clipboard.writeText(cleanUrl(t.url));
+  new Notification({ title: 'Bruhza', body: 'Clean link copied' }).show();
+}
+
+// A session is the list of web pages open in the current workspace, saved under a name.
+function saveSession() {
+  const urls = tabs.filter(t => t.ws === store.activeWs && !t.tor && !isInternal(t.url)).map(t => t.url);
+  if (!urls.length) return;
+  const when = new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  store.sessions.unshift({ name: `Session, ${when}`, urls, saved: Date.now() });
+  store.sessions = store.sessions.slice(0, 20);
+  save(); buildMenu(); push();
+}
+
+function restoreSession(s) {
+  const made = s.urls.map(url => makeTab({ url, ws: store.activeWs, asleep: true }));
+  if (made.length) activate(made[made.length - 1].id);
+}
+
+// Copy bookmarks from a Chromium browser into the "Imported" collection.
+function importBookmarks(source) {
+  let json;
+  try { json = JSON.parse(fs.readFileSync(bookmarkFileFor(source), 'utf8')); } catch { return 0; }
+  const found = [];
+  const walk = (node) => {
+    if (node.type === 'url' && /^https?:\/\//.test(node.url || '')) found.push({ title: node.name || node.url, url: node.url, favicon: '' });
+    for (const c of node.children || []) walk(c);
+  };
+  for (const root of Object.values(json.roots || {})) if (root && typeof root === 'object') walk(root);
+  let c = store.collections.find(x => x.name === 'Imported');
+  if (!c) { c = { name: 'Imported', items: [] }; store.collections.push(c); }
+  c.deleted = false;
+  const have = new Set(c.items.map(i => i.url));
+  for (const b of found) if (!have.has(b.url)) { c.items.push(b); have.add(b.url); }
+  c.updated = Date.now();
+  save(); push(); scheduleSync();
+  return found.length;
+}
+
+// The command menu: every page tool and browser action in one list (Shift+Cmd+P).
+function showCommands() {
+  const run = (expr) => () => { pageRun(expr); };
+  Menu.buildFromTemplate([
+    { label: 'New Tab', click: () => activate(makeTab().id) },
+    { label: 'Save Open Tabs as Session', click: saveSession },
+    { type: 'separator' },
+    { label: 'Reader View', click: run('__bruhza.reader()') },
+    { label: 'Dark Page', click: run('__bruhza.dark(!__bruhza.status().dark)') },
+    { label: 'Read Aloud', click: run('__bruhza.readAloud()') },
+    { label: 'Video Speed 1×', click: run('__bruhza.speed(1)') },
+    { label: 'Video Speed 2×', click: run('__bruhza.speed(2)') },
+    { label: 'Video Speed 4×', click: run('__bruhza.speed(4)') },
+    { type: 'separator' },
+    { label: 'Find Archived Copy of This Page', click: rescueArchive },
+    { label: 'Copy Clean Link', click: copyCleanLink },
+    { type: 'separator' },
+    { label: 'Ask Bruhza AI', click: () => win?.webContents.send('side', 'ai') },
+    { label: 'Shields', click: () => win?.webContents.send('side', 'shields') },
+    { label: 'Passwords', click: () => win?.webContents.send('side', 'passwords') },
+    { label: 'Feeds', click: () => win?.webContents.send('side', 'feeds') }
+  ]).popup({ window: win });
 }
 
 function togglePanel(id) {
@@ -863,6 +972,19 @@ ipcMain.on('nt:addDial', (e, d) => {
 ipcMain.on('nt:removeDial', (e, i) => { if (fromInternal(e)) { store.dials.splice(i, 1); save(); } });
 
 // ---------- app menu & shortcuts ----------
+function bookmarkFileFor(source) {
+  return path.join(os.homedir(), 'Library', 'Application Support', source.dir, 'Default', 'Bookmarks');
+}
+function importMenu() {
+  const found = BOOKMARK_SOURCES.filter(b => fs.existsSync(bookmarkFileFor(b)));
+  if (!found.length) return [{ label: 'No Chrome, Brave or Edge bookmarks found', enabled: false }];
+  return found.map(b => ({ label: `From ${b.name}`, click: () => {
+    const n = importBookmarks(b);
+    new Notification({ title: 'Bruhza', body: `Imported ${n} bookmarks into Collections` }).show();
+    win?.webContents.send('side', 'collections');
+  } }));
+}
+
 function buildMenu() {
   const send = (ch, ...a) => () => { win?.webContents.focus(); win?.webContents.send(ch, ...a); };
   const cycle = (dir) => () => {
@@ -880,7 +1002,12 @@ function buildMenu() {
       { label: 'Open Location…', accelerator: 'CmdOrCtrl+L', click: send('focus-address') },
       { type: 'separator' },
       { label: 'Save Page to Collection', accelerator: 'CmdOrCtrl+D', click: send('side', 'collections') },
-      { label: 'Send Page to My Devices', accelerator: 'Shift+CmdOrCtrl+H', click: () => { const t = activeTab(); if (store.sync.enabled) sendTab(t, 'all'); else win?.webContents.send('side', 'sync'); } }
+      { label: 'Send Page to My Devices', accelerator: 'Shift+CmdOrCtrl+H', click: () => { const t = activeTab(); if (store.sync.enabled) sendTab(t, 'all'); else win?.webContents.send('side', 'sync'); } },
+      { type: 'separator' },
+      { label: 'Save Open Tabs as Session', click: saveSession },
+      { label: 'Restore Session', enabled: store.sessions.length > 0, submenu: store.sessions.map(s => ({ label: `${s.name} (${s.urls.length})`, click: () => restoreSession(s) })) },
+      { type: 'separator' },
+      { label: 'Import Bookmarks', submenu: importMenu() }
     ] },
     { role: 'editMenu' },
     { label: 'View', submenu: [
@@ -889,6 +1016,13 @@ function buildMenu() {
       { label: 'Shields', accelerator: 'CmdOrCtrl+Shift+S', click: send('side', 'shields') },
       { label: 'Passwords', accelerator: 'Alt+CmdOrCtrl+P', click: send('side', 'passwords') },
       { label: 'Feeds', accelerator: 'Alt+CmdOrCtrl+R', click: send('side', 'feeds') },
+      { label: 'Command Menu', accelerator: 'Shift+CmdOrCtrl+P', click: showCommands },
+      { type: 'separator' },
+      { label: 'Reader View', accelerator: 'Shift+CmdOrCtrl+R', click: () => pageRun('__bruhza.reader()') },
+      { label: 'Dark Page', accelerator: 'Shift+CmdOrCtrl+D', click: () => pageRun('__bruhza.dark(!__bruhza.status().dark)') },
+      { label: 'Read Aloud', accelerator: 'Alt+CmdOrCtrl+A', click: () => pageRun('__bruhza.readAloud()') },
+      { label: 'Video Speed', submenu: [1, 1.5, 2, 4].map(r => ({ label: `${r}×`, click: () => pageRun(`__bruhza.speed(${r})`) })) },
+      { label: 'Remove Tracking From Links', type: 'checkbox', checked: store.cleanLinks, click: (mi) => { store.cleanLinks = mi.checked; save(); } },
       { type: 'separator' },
       { label: 'Untile Tabs', click: () => { tiles = []; attachActive(); push(); } },
       { label: 'Next Tab', accelerator: 'Ctrl+Tab', click: cycle(1) },
@@ -903,7 +1037,9 @@ function buildMenu() {
     ] },
     { label: 'History', submenu: [
       { label: 'Back', accelerator: 'CmdOrCtrl+[', click: () => activeTab()?.view?.webContents.navigationHistory.goBack() },
-      { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => activeTab()?.view?.webContents.navigationHistory.goForward() }
+      { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => activeTab()?.view?.webContents.navigationHistory.goForward() },
+      { type: 'separator' },
+      { label: 'Find Archived Copy of This Page', accelerator: 'Shift+CmdOrCtrl+U', click: rescueArchive }
     ] },
     { label: 'Extensions', submenu: [
       { label: 'Get Extensions from Chrome Web Store', click: () => activate(makeTab({ url: WEB_STORE }).id) }

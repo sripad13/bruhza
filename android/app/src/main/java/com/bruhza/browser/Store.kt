@@ -13,6 +13,7 @@ data class SavedItem(val title: String, val url: String)
 data class SavedTab(val url: String, val title: String, val ws: String, val container: String? = null)
 data class TabCollection(val name: String, val items: MutableList<SavedItem>, var updated: Long = 0, var deleted: Boolean = false)
 data class Feed(val url: String, val title: String)
+data class SavedSession(val name: String, val urls: List<String>, val saved: Long)
 
 /** Everything Bruhza remembers between launches, kept in private SharedPreferences. */
 class Store(ctx: Context) {
@@ -156,6 +157,28 @@ class Store(ctx: Context) {
         p.edit().putString("collections", collectionsJson(list).toString()).apply()
     }
     fun saveCollectionsJson(o: JSONObject) { p.edit().putString("collections", o.toString()).apply() }
+
+    /** Named sets of open pages, newest first. */
+    fun sessions(): List<SavedSession> {
+        val arr = JSONArray(p.getString("sessions", "[]")!!)
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val urls = o.getJSONArray("urls")
+            SavedSession(o.getString("name"), (0 until urls.length()).map { urls.getString(it) }, o.optLong("saved"))
+        }
+    }
+
+    fun saveSessions(list: List<SavedSession>) {
+        val arr = JSONArray()
+        list.take(20).forEach { s ->
+            arr.put(JSONObject().put("name", s.name).put("urls", JSONArray(s.urls)).put("saved", s.saved))
+        }
+        p.edit().putString("sessions", arr.toString()).apply()
+    }
+
+    var cleanLinks: Boolean
+        get() = p.getBoolean("cleanLinks", true)
+        set(v) = p.edit().putBoolean("cleanLinks", v).apply()
 
     fun savedTabs(): List<SavedTab> {
         val a = JSONArray(p.getString("tabs", "[]")!!)
