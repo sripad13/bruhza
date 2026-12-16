@@ -315,6 +315,12 @@ $('#sync-on').onclick = () => {
   api.send('sync:set', { server, passphrase, deviceName: $('#sync-name').value });
   $('#sync-pass').value = '';
 };
+$('#sync-folder').onclick = () => {
+  const passphrase = $('#sync-pass').value;
+  if (passphrase.length < 8) { $('#sync-pass').focus(); $('#sync-pass').placeholder = 'At least 8 characters'; return; }
+  api.send('sync:folder', { passphrase, deviceName: $('#sync-name').value });
+  $('#sync-pass').value = '';
+};
 $('#sync-now').onclick = () => api.send('sync:now');
 $('#sync-stop').onclick = () => api.send('sync:off');
 

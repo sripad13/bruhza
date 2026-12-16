@@ -21,6 +21,11 @@ import javax.crypto.spec.SecretKeySpec
 object Sync {
     class Result(val remote: JSONObject, val inbox: List<JSONObject>)
 
+    /** Reads or writes the encrypted sync document kept in a folder, instead of on the server. */
+    fun interface FolderIo {
+        fun call(id: String, method: String, body: String?): Pair<Int, String>
+    }
+
     private var cachedPass: String? = null
     private var cachedKey: ByteArray? = null
 
@@ -68,13 +73,18 @@ object Sync {
     /** One sync round. Blocking: call from a background thread. */
     fun round(
         server: String, pass: String, deviceId: String, device: JSONObject,
-        passwords: JSONArray, collections: JSONObject, outbox: JSONArray
+        passwords: JSONArray, collections: JSONObject, outbox: JSONArray,
+        folder: FolderIo? = null
     ): Result {
         val key = keyFor(pass)
         val url = server.trimEnd('/') + "/v1/" + idFor(pass)
+        val id = idFor(pass)
+        val io: (String, String?) -> Pair<Int, String> = { method, body ->
+            if (folder != null) folder.call(id, method, body) else http(url, method, body)
+        }
         var remote = JSONObject().put("v", 1).put("devices", JSONObject()).put("passwords", JSONArray())
             .put("collections", JSONObject()).put("sent", JSONArray())
-        val (code, text) = http(url, "GET")
+        val (code, text) = io("GET", null)
         if (code == 200) {
             val r = try { JSONObject(decrypt(key, text)) } catch (_: Exception) { throw Exception("Wrong sync passphrase for this account.") }
             for (k in r.keys()) remote.put(k, r.get(k))
@@ -126,7 +136,7 @@ object Sync {
         for (i in 0 until outbox.length()) kept.put(outbox.getJSONObject(i))
         remote.put("sent", kept)
 
-        val (putCode, _) = http(url, "PUT", encrypt(key, remote.toString()))
+        val (putCode, _) = io("PUT", encrypt(key, remote.toString()))
         if (putCode !in 200..299) throw Exception("Sync server error ($putCode)")
         return Result(remote, inbox)
     }

@@ -180,6 +180,26 @@ class Store(ctx: Context) {
         get() = p.getBoolean("cleanLinks", true)
         set(v) = p.edit().putBoolean("cleanLinks", v).apply()
 
+    /** Folder sync: content URI of the folder that holds the encrypted sync file. Empty when using the server. */
+    var syncFolder: String
+        get() = p.getString("syncFolder", "")!!
+        set(v) = p.edit().putString("syncFolder", v).apply()
+
+    /** Daily time limits in minutes, keyed by site. */
+    var focusLimits: JSONObject
+        get() = JSONObject(p.getString("focusLimits", "{}")!!)
+        set(v) = p.edit().putString("focusLimits", v.toString()).apply()
+
+    /** Seconds used per site, per day. Only today is kept. */
+    var focusUsage: JSONObject
+        get() = JSONObject(p.getString("focusUsage", "{}")!!)
+        set(v) = p.edit().putString("focusUsage", v.toString()).apply()
+
+    /** When a site's limit was last lifted, as epoch milliseconds. */
+    var focusSnoozed: JSONObject
+        get() = JSONObject(p.getString("focusSnoozed", "{}")!!)
+        set(v) = p.edit().putString("focusSnoozed", v.toString()).apply()
+
     fun savedTabs(): List<SavedTab> {
         val a = JSONArray(p.getString("tabs", "[]")!!)
         return List(a.length()) { a.getJSONObject(it).let { o -> SavedTab(o.getString("url"), o.optString("title"), o.getString("ws"), o.optString("container").ifEmpty { null }) } }

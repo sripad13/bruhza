@@ -8,7 +8,7 @@ injectBrowserAction();
 const SEND = ['layout', 'tab:new', 'tab:activate', 'tab:close', 'tab:tile', 'tab:untile', 'tab:menu', 'newtab:menu', 'nav', 'navigate',
   'ws:switch', 'ws:add', 'ws:remove', 'shields:toggle', 'shields:site', 'vpn:set', 'settings', 'default-browser',
   'open-store', 'panel:toggle', 'collection:add', 'collection:remove', 'notice:answer', 'pw:remove',
-  'feed:add', 'feed:remove', 'feed:refresh', 'feed:open', 'sync:set', 'sync:now', 'sync:off'];
+  'feed:add', 'feed:remove', 'feed:refresh', 'feed:open', 'sync:set', 'sync:now', 'sync:off', 'sync:folder'];
 const INVOKE = ['ai:ask', 'pw:list', 'pw:reveal', 'pw:copy', 'pw:generate'];
 const LISTEN = ['state', 'focus-address', 'side', 'ai:prefill'];
 

@@ -32,6 +32,8 @@ A private, fast browser for **Mac** and **Android** that takes the standout feat
 | **Arc / Yalqen** | Bookmark import | ✅ Chrome, Brave or Edge bookmarks into Collections | — |
 | **Extra** | Clean links | ✅ Strips tracking codes such as `utm_` and `fbclid` on navigation | ✅ |
 | **Extra** | Archived copy | ✅ Opens the Internet Archive's saved copy of a page | ✅ |
+| **Focus** | Daily site time limits | ✅ Set 15 to 120 minutes a day per site from View → Site Time Limit | ✅ Commands → Time limit |
+| **Sync** | Folder sync | ✅ Use a folder in iCloud Drive or Dropbox instead of a server | ✅ Pick a folder from Sync |
 
 ```
 mac/           Electron app (Chromium engine)
@@ -62,6 +64,7 @@ npm run dist:mac     # build a .dmg for Apple silicon and Intel
 | ⇧⌘R / ⇧⌘D | Reader view / dark page |
 | ⌥⌘A | Read aloud |
 | ⇧⌘U | Find an archived copy of the page |
+| View → Site Time Limit | Set or lift a daily limit for this site |
 | ⌘D | Save the page to a collection |
 
 **Extensions:** open **Extensions → Get Extensions from Chrome Web Store** and click **Add to Chrome**. Most extensions work, including Dark Reader, password managers and uBlock Origin Lite. A few that need deep Chrome internals may not.

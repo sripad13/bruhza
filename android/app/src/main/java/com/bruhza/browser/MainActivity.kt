@@ -78,6 +78,7 @@ class Tab(val id: Long, var ws: String, var url: String, var title: String, val 
     var thumb: Bitmap? = null      // page preview for the tab switcher
     var icon: Bitmap? = null       // site icon
     var desktop = false            // "Desktop site" on
+    var limitShown = false         // the time-limit notice is showing on this page
     val asleep get() = webView == null
 }
 
@@ -176,6 +177,24 @@ class MainActivity : ComponentActivity() {
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
         fileCallback = null
+    }
+
+    // Folder sync: the passphrase and name are kept here while the person picks a folder.
+    private var pendingPass = ""
+    private var pendingName = ""
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) onFolderChosen(uri)
+    }
+
+    private fun onFolderChosen(uri: Uri) {
+        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        store.syncFolder = uri.toString()
+        store.syncPass = pendingPass
+        if (pendingName.isNotEmpty()) store.deviceName = pendingName
+        store.syncOn = true
+        pendingPass = ""
+        toast("Syncing to the folder…")
+        syncNow()
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -278,6 +297,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         syncNow()
+        main.removeCallbacks(focusTicker)
+        main.post(focusTicker)
     }
 
     private val syncLoop = object : Runnable {
@@ -294,6 +315,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        main.removeCallbacks(focusTicker)
         saveTabs()
         flushBlocked()
         CookieManager.getInstance().flush()
@@ -553,6 +575,7 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                tab.limitShown = false
                 val u = Uri.parse(url)
                 if (u.host == ASSET_HOST && u.path == "/go") {
                     navigate(tab, u.getQueryParameter("q") ?: "")
@@ -928,6 +951,13 @@ class MainActivity : ComponentActivity() {
             store.cleanLinks = !store.cleanLinks
             toast(if (store.cleanLinks) "Tracking codes will be removed" else "Links left as they are")
         }
+        val siteHost = t?.let { if (!isNewTab(it.url)) siteKey(it.url) else null }
+        if (siteHost != null) {
+            add("Time limit: 30 minutes a day for $siteHost") { setSiteLimit(siteHost, 30) }
+            add("Time limit: 60 minutes a day for $siteHost") { setSiteLimit(siteHost, 60) }
+            add("Remove time limit for $siteHost") { setSiteLimit(siteHost, 0) }
+            add("Allow 15 more minutes on $siteHost") { allowMoreTime(siteHost) }
+        }
         add("Find in page") { openFind() }
         add("Desktop site on or off") { t?.let { toggleDesktop(it) } }
         add("Shields & VPN") { showShields() }
@@ -962,6 +992,54 @@ class MainActivity : ComponentActivity() {
         val dlg = sheet(box)
         dialog = dlg
         dlg.show()
+    }
+
+    // ---------------------------------------------------------------- focus timers: daily limits per site
+
+    private val focusTicker = object : Runnable {
+        override fun run() {
+            focusTick()
+            main.postDelayed(this, 10_000)
+        }
+    }
+
+    /** Counts 10 seconds on the visible site and shows the notice once the day's limit is used up. */
+    private fun focusTick() {
+        val t = active ?: return
+        if (isNewTab(t.url)) return
+        val host = siteKey(t.url) ?: return
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val usage = JSONObject().put(day, store.focusUsage.optJSONObject(day) ?: JSONObject())
+        val todays = usage.getJSONObject(day)
+        val used = todays.optInt(host) + 10
+        todays.put(host, used)
+        store.focusUsage = usage
+        val limit = store.focusLimits.optInt(host, 0)
+        val snoozed = store.focusSnoozed.optLong(host, 0)
+        if (limit > 0 && used >= limit * 60 && System.currentTimeMillis() > snoozed && !t.limitShown) {
+            t.limitShown = true
+            t.webView?.evaluateJavascript("$pageTools;__bruhza.block(${JSONObject.quote("You have used your $limit minutes for $host today.")})", null)
+        }
+    }
+
+    private fun setSiteLimit(host: String, minutes: Int) {
+        val limits = store.focusLimits
+        if (minutes > 0) limits.put(host, minutes) else limits.remove(host)
+        store.focusLimits = limits
+        toast(if (minutes > 0) "$host: $minutes minutes a day" else "No limit for $host")
+    }
+
+    private fun allowMoreTime(host: String) {
+        val snoozed = store.focusSnoozed
+        snoozed.put(host, System.currentTimeMillis() + 15 * 60_000L)
+        store.focusSnoozed = snoozed
+        for (tab in tabs) {
+            if (siteKey(tab.url) == host) {
+                tab.limitShown = false
+                tab.webView?.evaluateJavascript("$pageTools;__bruhza.unblock()", null)
+            }
+        }
+        toast("15 more minutes for $host")
     }
 
     private fun openFind() {
@@ -1537,7 +1615,7 @@ class MainActivity : ComponentActivity() {
     private val syncSoonTask = Runnable { syncNow() }
 
     private fun syncNow(onDone: (() -> Unit)? = null) {
-        if (!store.syncOn || store.syncServer.isBlank() || store.syncPass.isBlank() || syncing) return
+        if (!store.syncOn || (store.syncServer.isBlank() && store.syncFolder.isBlank()) || store.syncPass.isBlank() || syncing) return
         syncing = true
         val device = JSONObject()
             .put("name", store.deviceName.ifEmpty { Build.MODEL })
@@ -1548,9 +1626,12 @@ class MainActivity : ComponentActivity() {
         val sending = JSONArray(outbox.toString())
         while (outbox.length() > 0) outbox.remove(0)
         val server = store.syncServer; val pass = store.syncPass; val id = store.deviceId
+        val folderUri = store.syncFolder.takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
+        val ctx = applicationContext
         bg.execute {
             try {
-                val r = Sync.round(server, pass, id, device, passwords, collections, sending)
+                val folder = folderUri?.let { tree -> Sync.FolderIo { fid, m, b -> FolderSync.io(ctx, tree, fid, m, b) } }
+                val r = Sync.round(server, pass, id, device, passwords, collections, sending, folder)
                 main.post {
                     vault.merge(r.remote.optJSONArray("passwords") ?: JSONArray())
                     store.saveCollectionsJson(r.remote.optJSONObject("collections") ?: JSONObject())
@@ -1609,6 +1690,13 @@ class MainActivity : ComponentActivity() {
             val pass = field("Passphrase (same on every device)", password = true)
             val name = field("This device's name", store.deviceName.ifEmpty { Build.MODEL })
             box.add(server, dp(14)); box.add(pass, dp(8)); box.add(name, dp(8))
+            box.add(button("Use a folder instead") {
+                pendingPass = pass.text.toString()
+                pendingName = name.text.toString().trim()
+                if (pendingPass.length < 8) { toast("Add a passphrase of 8+ characters first"); return@button }
+                dialog?.dismiss()
+                folderPicker.launch(null)
+            }, dp(8))
             box.add(button("Turn on sync", primary = true) {
                 if (server.text.isBlank() || pass.text.length < 8) { toast("Add the server and a passphrase of 8+ characters"); return@button }
                 store.syncServer = server.text.toString().trim().trimEnd('/')
@@ -1629,7 +1717,7 @@ class MainActivity : ComponentActivity() {
             val row = hbox()
             row.addView(button("Sync now") { dialog?.dismiss(); syncNow { showSync() } }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
-            row.addView(button("Turn off") { store.syncOn = false; store.syncPass = ""; store.devicesJson = "[]"; dialog?.dismiss() }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(button("Turn off") { store.syncOn = false; store.syncPass = ""; store.syncFolder = ""; store.devicesJson = "[]"; dialog?.dismiss() }, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             box.add(row, dp(12))
             val devs = devices()
             if (devs.isEmpty()) box.add(label("Turn on sync with the same server and passphrase on your Mac to see its tabs here.", 13f, getColor(R.color.muted)), dp(14))

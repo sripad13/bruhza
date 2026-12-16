@@ -107,11 +107,39 @@
     return true;
   }
 
+  // Focus timers: a full-page notice when a site's daily time limit is used up.
+  function block(message) {
+    unblock();
+    const d = document.createElement('div');
+    d.id = 'bruhza-block';
+    d.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0A0A0B;color:#fff;display:flex;' +
+      'flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;' +
+      'font:18px -apple-system,system-ui,sans-serif;box-sizing:border-box';
+    const h = document.createElement('div');
+    h.textContent = 'Time limit reached';
+    h.style.cssText = 'color:#D4F20A;font-size:28px;font-weight:700;margin-bottom:12px';
+    const p = document.createElement('div');
+    p.textContent = message || 'You set a daily limit for this site.';
+    p.style.cssText = 'color:#9a9aa0;max-width:420px;line-height:1.5';
+    d.appendChild(h);
+    d.appendChild(p);
+    document.documentElement.appendChild(d);
+    return true;
+  }
+
+  function unblock() {
+    const old = document.getElementById('bruhza-block');
+    if (old) old.remove();
+    return false;
+  }
+
   window.__bruhza = {
     dark: setDark,
     speed: setSpeed,
     reader: reader,
     readAloud: readAloud,
+    block: block,
+    unblock: unblock,
     status: () => ({ dark: state.dark, speed: state.speed, reading: state.readingNow })
   };
 })();

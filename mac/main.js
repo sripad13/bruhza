@@ -4,7 +4,7 @@
 // Vivaldi tab tiling + feeds + mail panels.
 const {
   app, BrowserWindow, WebContentsView, ipcMain, session, Menu, protocol, net,
-  safeStorage, clipboard, shell, powerMonitor, Notification
+  safeStorage, clipboard, shell, powerMonitor, Notification, dialog
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -87,6 +87,7 @@ const DEFAULTS = {
   shields: { enabled: true, allow: [] },
   cleanLinks: true,
   sessions: [],
+  focus: { limits: {}, usage: {}, snoozed: {} },
   stats: { total: 0, days: {} },
   vpn: { enabled: false, proxy: '' },
   ai: { key: '', enc: false, model: 'claude-sonnet-5-5' },
@@ -234,7 +235,7 @@ function wireTab(t, wc) {
   wc.on('did-stop-loading', () => { t.loading = false; push(); save(); });
   wc.on('did-start-navigation', (e, url, inPlace, isMain) => {
     const main = e.isMainFrame ?? isMain; const same = e.isSameDocument ?? inPlace;
-    if (main && !same) { t.blocked = 0; t.favicon = ''; push(); }
+    if (main && !same) { t.blocked = 0; t.favicon = ''; t.limitShown = false; push(); }
   });
   // Strip tracking codes from links the person clicks or types (Clean Links).
   wc.on('will-navigate', (e, url) => {
@@ -417,11 +418,11 @@ function navigateTab(t, text) {
 }
 
 // Run a page tool in the active tab, e.g. pageRun('__bruhza.reader()').
-function pageRun(expr) {
-  const t = activeTab();
+function pageRunOn(t, expr) {
   if (!t || !t.view || isInternal(t.url)) return Promise.resolve(null);
   return t.view.webContents.executeJavaScript(PAGE_TOOLS + ';' + expr).catch(() => null);
 }
+function pageRun(expr) { return pageRunOn(activeTab(), expr); }
 
 function rescueArchive() {
   const t = activeTab();
@@ -489,6 +490,7 @@ function showCommands() {
     { label: 'Copy Clean Link', click: copyCleanLink },
     { type: 'separator' },
     { label: 'Ask Bruhza AI', click: () => win?.webContents.send('side', 'ai') },
+    { label: 'Site Time Limit', submenu: focusMenuItems() },
     { label: 'Shields', click: () => win?.webContents.send('side', 'shields') },
     { label: 'Passwords', click: () => win?.webContents.send('side', 'passwords') },
     { label: 'Feeds', click: () => win?.webContents.send('side', 'feeds') }
@@ -681,7 +683,7 @@ const scheduleSync = () => { clearTimeout(syncDebounce); syncDebounce = setTimeo
 
 async function syncNow() {
   const pass = getSyncPass();
-  if (!store.sync.enabled || !store.sync.server || !pass || syncing) return;
+  if (!store.sync.enabled || (!store.sync.server && !store.sync.folder) || !pass || syncing) return;
   syncing = true;
   push();
   const sending = outbox;
@@ -689,13 +691,13 @@ async function syncNow() {
   try {
     const collections = Object.fromEntries(store.collections.map(c => [c.name, { items: c.items, updated: c.updated || 0, deleted: !!c.deleted }]));
     const { remote, inbox } = await syncRound({
-      server: store.sync.server, passphrase: pass, deviceId: store.sync.deviceId,
+      server: store.sync.folder ? 'folder' : store.sync.server, passphrase: pass, deviceId: store.sync.deviceId,
       device: {
         name: store.sync.deviceName || os.hostname(), platform: 'mac',
         tabs: tabs.filter(t => !t.tor && !isInternal(t.url)).slice(0, 100).map(t => ({ title: t.title, url: t.url }))
       },
       passwords: vault.items, collections, outbox: sending
-    }, (url, opts) => net.fetch(url, opts));
+    }, store.sync.folder ? folderFetch : (url, opts) => net.fetch(url, opts));
     vault.merge(remote.passwords);
     store.collections = Object.entries(remote.collections).map(([name, c]) => ({ name, items: c.items || [], updated: c.updated || 0, deleted: !!c.deleted }));
     store.sync.devices = Object.entries(remote.devices)
@@ -722,6 +724,72 @@ function sendTab(t, to) {
   outbox.push({ id: crypto.randomUUID(), to, from: store.sync.deviceId, fromName: store.sync.deviceName || os.hostname(), url: t.url, title: t.title, ts: Date.now() });
   syncNow();
 }
+
+// Folder transport for sync: reads and writes one encrypted file named by the account id.
+function folderFetch(url, opts = {}) {
+  const id = url.split('/').pop();
+  const file = path.join(store.sync.folder, `bruhza-${id}.sync`);
+  if (!opts.method || opts.method === 'GET') {
+    if (!fs.existsSync(file)) return Promise.resolve({ status: 404, ok: false, text: async () => '' });
+    const body = fs.readFileSync(file, 'utf8');
+    return Promise.resolve({ status: 200, ok: true, text: async () => body });
+  }
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, opts.body);
+  fs.renameSync(tmp, file);
+  return Promise.resolve({ status: 200, ok: true, text: async () => '' });
+}
+
+// ---------- Focus timers: daily time limits per site ----------
+const TICK_SECONDS = 10;
+const siteKey = (u) => hostOf(u).replace(/^www\./, '');
+function focusTick() {
+  if (!win || !win.isFocused()) return;
+  const t = activeTab();
+  if (!t || !t.view || isInternal(t.url)) return;
+  const host = siteKey(t.url);
+  if (!host) return;
+  const day = today();
+  for (const d of Object.keys(store.focus.usage)) if (d !== day) delete store.focus.usage[d];
+  store.focus.usage[day] = store.focus.usage[day] || {};
+  const used = (store.focus.usage[day][host] || 0) + TICK_SECONDS;
+  store.focus.usage[day][host] = used;
+  const limit = store.focus.limits[host] || 0;
+  const snoozed = store.focus.snoozed[host] || 0;
+  if (limit && used >= limit * 60 && Date.now() > snoozed && !t.limitShown) {
+    t.limitShown = true;
+    pageRunOn(t, `__bruhza.block(${JSON.stringify(`You have used your ${limit} minutes for ${host} today.`)})`);
+  }
+  save();
+}
+function setSiteLimit(host, minutes) {
+  if (minutes) store.focus.limits[host] = minutes; else delete store.focus.limits[host];
+  save();
+  buildMenu();
+}
+function allowMoreTime(host, minutes = 15) {
+  store.focus.snoozed[host] = Date.now() + minutes * 60 * 1000;
+  for (const t of tabs) {
+    if (t.view && siteKey(t.url) === host) { t.limitShown = false; pageRunOn(t, '__bruhza.unblock()'); }
+  }
+  save();
+}
+function focusMenuItems() {
+  const t = activeTab();
+  const host = t && !isInternal(t.url) ? siteKey(t.url) : '';
+  if (!host) return [{ label: 'Open a website first', enabled: false }];
+  const cur = store.focus.limits[host] || 0;
+  const used = Math.floor(((store.focus.usage[today()] || {})[host] || 0) / 60);
+  const items = [
+    { label: `${host}: ${cur ? `${used} of ${cur} minutes used today` : 'no limit'}`, enabled: false },
+    { type: 'separator' },
+    ...[15, 30, 60, 120].map(m => ({ label: `${m} minutes a day`, type: 'radio', checked: cur === m, click: () => setSiteLimit(host, m) })),
+    { label: 'No limit', type: 'radio', checked: !cur, click: () => setSiteLimit(host, 0) }
+  ];
+  if (cur) items.push({ type: 'separator' }, { label: 'Allow 15 more minutes now', click: () => allowMoreTime(host) });
+  return items;
+}
+function showFocusMenu() { Menu.buildFromTemplate(focusMenuItems()).popup({ window: win }); }
 
 // ---------- Feeds (RSS / Atom) ----------
 let feedItems = [];
@@ -914,13 +982,26 @@ ui('sync:set', ({ server, passphrase, deviceName }) => {
   if (server) store.sync.server = server.trim().replace(/\/+$/, '');
   if (passphrase) { const s = seal(passphrase); store.sync.pass = s.value; store.sync.passEnc = s.enc; }
   if (deviceName) store.sync.deviceName = deviceName.trim().slice(0, 40);
-  store.sync.enabled = !!(store.sync.server && getSyncPass());
+  store.sync.enabled = !!((store.sync.server || store.sync.folder) && getSyncPass());
   store.sync.error = store.sync.enabled ? '' : 'Add the server address and a passphrase.';
   save(); push();
   syncNow();
 });
 ui('sync:now', () => syncNow());
-ui('sync:off', () => { store.sync.enabled = false; store.sync.pass = ''; store.sync.devices = []; save(); push(); });
+ui('sync:off', () => { store.sync.enabled = false; store.sync.pass = ''; store.sync.folder = ''; store.sync.devices = []; save(); push(); });
+// Folder sync: the same encrypted file that the server would hold, kept in a folder such as iCloud Drive or Dropbox.
+ui('sync:folder', async ({ passphrase, deviceName }) => {
+  const picked = await dialog.showOpenDialog(win, { title: 'Choose a folder for Bruhza sync', properties: ['openDirectory', 'createDirectory'] });
+  if (picked.canceled || !picked.filePaths[0]) return;
+  const s = seal(passphrase);
+  store.sync.pass = s.value; store.sync.passEnc = s.enc;
+  if (deviceName) store.sync.deviceName = deviceName.trim().slice(0, 40);
+  store.sync.folder = picked.filePaths[0];
+  store.sync.enabled = true;
+  store.sync.error = '';
+  save(); push();
+  syncNow();
+});
 
 uiHandle('ai:ask', async ({ messages, usePage }) => {
   const key = getKey();
@@ -1017,6 +1098,7 @@ function buildMenu() {
       { label: 'Passwords', accelerator: 'Alt+CmdOrCtrl+P', click: send('side', 'passwords') },
       { label: 'Feeds', accelerator: 'Alt+CmdOrCtrl+R', click: send('side', 'feeds') },
       { label: 'Command Menu', accelerator: 'Shift+CmdOrCtrl+P', click: showCommands },
+      { label: 'Site Time Limit…', click: showFocusMenu },
       { type: 'separator' },
       { label: 'Reader View', accelerator: 'Shift+CmdOrCtrl+R', click: () => pageRun('__bruhza.reader()') },
       { label: 'Dark Page', accelerator: 'Shift+CmdOrCtrl+D', click: () => pageRun('__bruhza.dark(!__bruhza.status().dark)') },
@@ -1122,6 +1204,7 @@ app.whenReady().then(async () => {
     if (changed) push();
   }, 60 * 1000);
   setInterval(syncNow, 60 * 1000);
+  setInterval(focusTick, TICK_SECONDS * 1000);
   setInterval(refreshFeeds, 30 * 60 * 1000);
 });
 

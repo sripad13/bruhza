@@ -31,3 +31,10 @@ fun cleanUrl(s: String): String {
     val query = if (kept.isEmpty()) "" else "?" + kept.joinToString("&")
     return base + query + fragment
 }
+
+/** The site a page belongs to, without "www.", for daily time limits. Null for non-web pages. */
+fun siteKey(url: String): String? {
+    val u = Uri.parse(url)
+    if (u.scheme != "http" && u.scheme != "https") return null
+    return u.host?.removePrefix("www.")
+}
