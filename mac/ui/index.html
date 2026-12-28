@@ -13,6 +13,7 @@
       <div class="lights-space"></div>
       <nav id="ws-list" aria-label="Workspaces"></nav>
       <label class="search"><span class="sr">Search tabs</span><input id="tab-search" placeholder="Search tabs"></label>
+      <div id="pin-list" aria-label="Pinned tabs"></div>
       <div id="tab-list"></div>
       <div class="newtab-row">
         <button id="new-tab" class="ghost-row" title="New tab (⌘T)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New tab</button>
@@ -21,11 +22,12 @@
       <div class="grow"></div>
       <div id="panel-list" aria-label="Sidebar apps"></div>
       <div class="tools">
+        <button class="icon" data-side="history" aria-label="History" title="History (⌘Y)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
+        <button class="icon" data-side="downloads" aria-label="Downloads" title="Downloads (⌥⌘L)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>
         <button class="icon" data-side="feeds" aria-label="Feeds" title="Feeds (⌥⌘R)"><svg viewBox="0 0 24 24"><path d="M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1.4"/></svg></button>
         <button class="icon" data-side="passwords" aria-label="Passwords" title="Passwords (⌥⌘P)"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg></button>
         <button class="icon" data-side="collections" aria-label="Collections" title="Collections (⌘D)"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button>
         <button class="icon" data-side="sync" aria-label="Sync and devices" title="Sync and devices"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></svg></button>
-        <span class="grow"></span>
         <button class="icon" data-side="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
       </div>
     </aside>
@@ -35,6 +37,15 @@
     <div id="center">
       <div id="grip"></div>
       <main id="viewport"></main>
+      <div id="toast" role="status" hidden></div>
+      <form id="findbar" hidden>
+        <label class="sr" for="find-text">Find in page</label>
+        <input id="find-text" placeholder="Find in page" autocomplete="off" spellcheck="false">
+        <span id="find-count" class="muted small" role="status"></span>
+        <button type="button" class="icon" id="find-prev" aria-label="Previous match" title="Previous (⇧⌘G)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+        <button type="button" class="icon" id="find-next" aria-label="Next match" title="Next (⌘G)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+        <button type="button" class="icon" id="find-close" aria-label="Close find" title="Close (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </form>
       <div id="notice" hidden>
         <span id="notice-text"></span>
         <button id="notice-save" class="primary small">Save password</button>
@@ -42,6 +53,7 @@
         <button id="notice-close" class="icon" aria-label="Not now"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div id="bar" role="toolbar" aria-label="Address bar">
+        <button class="icon" id="sidebar-btn" aria-label="Show or hide the sidebar" title="Show or hide the sidebar (⌘\)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/></svg></button>
         <button class="icon" id="back" aria-label="Back" title="Back (⌘[)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
         <button class="icon" id="forward" aria-label="Forward" title="Forward (⌘])"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
         <button class="icon" id="reload" aria-label="Reload" title="Reload (⌘R)"><svg class="i-reload" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg><svg class="i-stop" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -61,12 +73,14 @@
 
     <aside id="side" hidden>
       <div class="side-head"><h2 id="side-title"></h2><button class="icon" id="side-close" aria-label="Close panel" title="Close panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <nav class="side-tabs" aria-label="Panels"><button class="icon" data-side="ai" aria-label="AI" title="AI"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg></button><button class="icon" data-side="shields" aria-label="Shields" title="Shields"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg></button><button class="icon" data-side="vpn" aria-label="VPN" title="VPN"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg></button><button class="icon" data-side="feeds" aria-label="Feeds" title="Feeds"><svg viewBox="0 0 24 24"><path d="M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1.4"/></svg></button><button class="icon" data-side="passwords" aria-label="Passwords" title="Passwords"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg></button><button class="icon" data-side="collections" aria-label="Collections" title="Collections"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button><button class="icon" data-side="sync" aria-label="Sync" title="Sync"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></svg></button><button class="icon" data-side="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button></nav>
+      <nav class="side-tabs" aria-label="Panels"><button class="icon" data-side="ai" aria-label="AI" title="AI"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg></button><button class="icon" data-side="shields" aria-label="Shields" title="Shields"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg></button><button class="icon" data-side="vpn" aria-label="VPN" title="VPN"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg></button><button class="icon" data-side="site" aria-label="Site tools" title="Site tools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button><button class="icon" data-side="history" aria-label="History" title="History"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button><button class="icon" data-side="downloads" aria-label="Downloads" title="Downloads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button><button class="icon" data-side="feeds" aria-label="Feeds" title="Feeds"><svg viewBox="0 0 24 24"><path d="M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1.4"/></svg></button><button class="icon" data-side="passwords" aria-label="Passwords" title="Passwords"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg></button><button class="icon" data-side="collections" aria-label="Collections" title="Collections"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button><button class="icon" data-side="sync" aria-label="Sync" title="Sync"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3M18 3v4h-4M6 21v-4h4"/></svg></button><button class="icon" data-side="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button></nav>
 
       <section data-pane="ai" class="pane">
         <div id="chat"></div>
         <div class="chips">
           <button class="chip" data-prompt="Summarize this page in 5 bullet points.">Summarize page</button>
+          <button class="chip" data-prompt="Group my open tabs in this workspace into workspaces by topic.">Group my tabs</button>
+          <button class="chip" data-prompt="Close duplicate tabs, keeping one of each page.">Close duplicates</button>
           <button class="chip" data-prompt="Compare the tabs I have open in this workspace and tell me the key differences.">Compare my tabs</button>
           <button class="chip" data-prompt="Explain this page simply, like I'm new to the topic.">Explain simply</button>
         </div>
@@ -93,6 +107,37 @@
         <label class="field">Server<input id="vpn-proxy" placeholder="socks5://host:1080 or http://host:8080"></label>
         <button class="ghost" id="vpn-save">Save server</button>
         <p class="muted small">Bruhza sends all browsing through this server when VPN is on. Paste the SOCKS5 or HTTP proxy address from your VPN provider.</p>
+      </section>
+
+      <section data-pane="site" class="pane">
+        <p class="muted" id="site-none">Open a website to change how it looks or watch it for changes.</p>
+        <div id="site-body">
+          <div class="row"><span id="boost-host">Boost</span><button class="switch" id="boost-on" role="switch" aria-checked="true" aria-label="Use my changes on this site"><i></i></button></div>
+          <p class="muted small">Your changes apply every time you visit this site.</p>
+          <button class="ghost" id="boost-pick">Hide an element</button>
+          <div id="boost-hidden"></div>
+          <label class="field">Font<select id="boost-font"><option value="">Site's own</option><option value="sans">Clean</option><option value="serif">Book</option><option value="mono">Typewriter</option></select></label>
+          <label class="field"><span>Size: <output id="boost-size-out">100%</output></span><input id="boost-size" type="range" min="70" max="180" step="10" value="100"></label>
+          <details class="small muted"><summary>Custom CSS</summary><textarea id="boost-css" rows="5" spellcheck="false" aria-label="Custom CSS" placeholder="header { position: static !important; }"></textarea><button class="ghost small" id="boost-css-save">Apply CSS</button></details>
+          <button class="ghost" id="boost-reset">Reset this site</button>
+        </div>
+        <h3>Watched pages</h3>
+        <p class="muted small">Bruhza checks each page every hour while it is open and tells you when the price or text changes. To watch one part, select it and right-click.</p>
+        <div class="inline"><button class="ghost" id="watch-add">Watch this page</button><button class="ghost" id="watch-check">Check now</button></div>
+        <div id="watch-list"></div>
+      </section>
+
+      <section data-pane="history" class="pane">
+        <form id="hist-form" class="inline"><label class="sr" for="hist-q">Search history</label><input id="hist-q" placeholder="Search, or ask a question"><button class="primary" title="Ask Bruhza AI about your history">Ask AI</button></form>
+        <div class="inline"><button class="ghost small" id="hist-reopen">Reopen closed tab</button><select id="hist-clear" aria-label="Clear history"><option value="">Clear…</option><option value="hour">Last hour</option><option value="today">Today</option><option value="all">All time</option></select></div>
+        <details id="arch" class="small"><summary></summary><div id="arch-list"></div></details>
+        <div id="hist-list"></div>
+      </section>
+
+      <section data-pane="downloads" class="pane">
+        <div id="dl-list"></div>
+        <button class="ghost" id="dl-clear">Clear list</button>
+        <p class="muted small">Files are saved in your Downloads folder. Clearing the list keeps the files.</p>
       </section>
 
       <section data-pane="feeds" class="pane">
@@ -138,6 +183,8 @@
         <label class="field">Search engine<select id="set-search"><option value="brave">Brave Search</option><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option></select></label>
         <label class="field">Put idle tabs to sleep after (minutes)<input id="set-sleep" type="number" min="1" max="600"></label>
         <label class="check"><input type="checkbox" id="set-battery"> Battery saver: sleep tabs after 5 minutes on battery</label>
+        <label class="field">Put away tabs you haven't opened for<select id="set-tidy"><option value="0">Never</option><option value="3">3 days</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></label>
+        <label class="check" id="set-touch-row"><input type="checkbox" id="set-touch"> Ask for Touch ID before showing or copying a password</label>
         <button class="primary" id="set-save">Save settings</button>
         <button class="ghost" id="open-store">Get extensions from the Chrome Web Store</button>
         <button class="ghost" id="set-default">Make Bruhza my default browser</button>

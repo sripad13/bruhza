@@ -1,7 +1,7 @@
 {
   "name": "bruhza",
   "productName": "Bruhza",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Bruhza: a private, fast browser mixing the best of Chrome, Safari, Edge, Firefox, Brave, Vivaldi and Opera.",
   "main": "main.js",
   "scripts": {
@@ -29,6 +29,7 @@
       "main.js",
       "preload.js",
       "tab-preload.js",
+      "overlay-preload.js",
       "features/**/*",
       "ui/**/*",
       "package.json"
@@ -62,6 +63,7 @@
         }
       ],
       "extendInfo": {
+        "LSFileQuarantineEnabled": true,
         "NSCameraUsageDescription": "Websites you allow in Bruhza can use the camera.",
         "NSMicrophoneUsageDescription": "Websites you allow in Bruhza can use the microphone.",
         "NSLocationUsageDescription": "Websites you allow in Bruhza can use your location.",

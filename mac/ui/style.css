@@ -161,6 +161,65 @@ code { background: var(--surface); padding: 1px 5px; border-radius: 4px; }
 input[type=checkbox] { accent-color: var(--lime); }
 #tab-list, .pane, #chat { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
 
+/* pinned tabs, sound, dragging */
+#pin-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 4px; margin-bottom: 6px; }
+#pin-list:empty { display: none; }
+.drag-tab #pin-list { border-radius: 10px; outline: 1px dashed var(--line2); }
+/* with nothing pinned yet, the drop area covers the search box so the tabs don't shift mid-drag */
+.drag-tab #pin-list:empty { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; height: 32px; margin: -40px 0 8px; background: var(--surface2); color: var(--muted); font-size: 12px; }
+.drag-tab #pin-list:empty::before { content: "Drop here to pin"; pointer-events: none; }
+.drag-tab #tab-list { min-height: 36px; }
+.pin { position: relative; height: 38px; padding: 0; border: 1px solid transparent; border-radius: 10px; background: var(--surface); display: flex; align-items: center; justify-content: center; }
+.pin:hover { background: var(--surface2); }
+.pin.active { background: var(--line2); }
+.pin.asleep { opacity: .6; }
+.pin img.fav { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; }
+.pin b { font-size: 13px; font-weight: 600; }
+.pin .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line2); border-top-color: var(--lime); animation: spin .8s linear infinite; }
+.pin .sound { position: absolute; right: 2px; top: 2px; display: flex; color: var(--lime); }
+.pin .sound svg { width: 11px; height: 11px; }
+.tab .sound { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--lime); display: flex; align-items: center; justify-content: center; }
+.tab .sound svg { width: 14px; height: 14px; }
+.tab .sound:hover { background: var(--line2); }
+.dragging { opacity: .4; }
+.tab.drop { box-shadow: 0 -2px 0 var(--lime); }
+.pin.drop { box-shadow: -3px 0 0 var(--lime); }
+#tab-list.drop { box-shadow: 0 2px 0 var(--lime); }
+#pin-list.drop { outline: 1px solid var(--lime); }
+
+/* hidden sidebar */
+.no-tabs #tabs { display: none; }
+.no-tabs #center, .no-tabs #webpanel:not([hidden]) { padding-left: 10px; }
+.no-tabs #webpanel:not([hidden]) + #center { padding-left: 0; }
+
+/* find bar and messages */
+#findbar { display: flex; align-items: center; gap: 4px; align-self: center; width: min(460px, 100%); margin-top: 10px; padding: 3px 4px 3px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--surface); }
+#findbar:focus-within { border-color: var(--lime); }
+#find-text { flex: 1; min-width: 0; background: none; border: 0; outline: 0; user-select: text; }
+#find-count { padding: 0 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#toast { align-self: center; max-width: 100%; margin-top: 10px; padding: 8px 16px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line2); font-size: 12px; }
+
+/* panels */
+.tools .icon, .side-tabs .icon { flex: 1 1 0; min-width: 0; }
+.icon.busy { color: var(--lime); }
+.icon.dot { position: relative; }
+.icon.dot::after { content: ""; position: absolute; right: 4px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--lime); }
+.pane h3 { margin: 12px 0 0; font-size: 13px; } .pane p { margin: 0; }
+#hist-list h4 { margin: 12px 0 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.pane select { height: 36px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line2); background: var(--surface); color: var(--text); }
+.inline select { height: 28px; font-size: 12px; }
+#site-body { display: flex; flex-direction: column; gap: 12px; }
+#boost-hidden:empty { display: none; }
+#boost-size { padding: 0; accent-color: var(--lime); }
+#boost-css { width: 100%; margin: 8px 0; padding: 10px; border-radius: 9px; border: 1px solid var(--line2); background: var(--surface); font: 12px/1.5 ui-monospace, Menlo, monospace; outline: 0; resize: vertical; user-select: text; }
+#boost-css:focus { border-color: var(--lime); }
+.list-item.new .t { color: var(--lime); }
+.list-item .act { flex-shrink: 0; }
+.meter { height: 3px; margin-top: 6px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--lime); }
+.ghost:disabled, .primary:disabled { opacity: .45; cursor: default; }
+.undo { display: block; margin-top: 8px; }
+
 @media (max-width: 1100px) {
   #tabs { width: 208px; }
   #side { width: 296px; }

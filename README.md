@@ -32,6 +32,14 @@ A private, fast browser for **Mac** and **Android** that takes the standout feat
 | **Arc / Yalqen** | Bookmark import | ✅ Chrome, Brave or Edge bookmarks into Collections | — |
 | **Extra** | Clean links | ✅ Strips tracking codes such as `utm_` and `fbclid` on navigation | ✅ |
 | **Extra** | Archived copy | ✅ Opens the Internet Archive's saved copy of a page | ✅ |
+| **Basics** | Find in page, history, downloads, reopen closed tab | ✅ ⌘F, ⌘Y, ⌥⌘L, ⇧⌘T | Find and downloads |
+| **Basics** | Address suggestions | ✅ From open tabs, history and collections; nothing is sent while you type | — |
+| **Tabs** | Pin, reorder, mute, picture in picture | ✅ Drag tabs to reorder or pin | — |
+| **AI** | Act on tabs, search history | ✅ Group, close and find tabs, with Undo | — |
+| **Site tools** | Boosts | ✅ Hide elements, change font, size or CSS per site | — |
+| **Site tools** | Page watcher | ✅ Hourly check for price or text changes while Bruhza is open | — |
+| **Tabs** | Auto-tidy | ✅ Puts away tabs unused for some days (off until you turn it on in Settings) | — |
+| **Safari** | Touch ID for passwords | ✅ Before showing or copying a password | — |
 | **Focus** | Daily site time limits | ✅ Set 15 to 120 minutes a day per site from View → Site Time Limit | ✅ Commands → Time limit |
 | **Sync** | Folder sync | ✅ Use a folder in iCloud Drive or Dropbox instead of a server | ✅ Pick a folder from Sync |
 | **Design** | Address bar at the bottom | ✅ Docked under the page, within easy reach of the tab list and tools | ✅ |
@@ -61,6 +69,13 @@ npm run dist:mac     # build a .dmg and .zip for Apple silicon and Intel (in mac
 | ⌘T / ⇧⌘N | New tab / new Tor tab |
 | ⌘-click a tab | Tile it next to the current tab |
 | Right-click a tab | Tile, open it in a container, send it to a device, move it to a workspace |
+| ⌘F / ⌘G | Find in page / next match |
+| ⌘Y / ⌥⌘L | History / downloads |
+| ⇧⌘T | Reopen closed tab |
+| ⌘1–⌘9 | Go to a tab |
+| ⌘P | Print, or save as PDF |
+| ⌘\ | Show or hide the sidebar |
+| ⌥⌘M | Mute the tab |
 | ⌘K | Bruhza AI |
 | ⌥⌘P / ⌥⌘R | Passwords / Feeds |
 | ⇧⌘H | Send the page to your devices |
@@ -76,6 +91,8 @@ npm run dist:mac     # build a .dmg and .zip for Apple silicon and Intel (in mac
 **Tor tabs:** install Tor once with `brew install tor`. Bruhza starts it when you open a Tor tab. Tor tabs keep nothing after you close them.
 
 **Shipping:** sign and notarize with an Apple Developer ID ($99/year) so other people's Macs don't show a warning.
+
+**Updates:** Bruhza checks this repo once a day for a release tagged `mac-vX.Y.Z` (matching `version` in `mac/package.json`) and offers its page. Create it with `gh release create mac-v0.2.0 <file> --latest=false`, so the Android download link keeps working. Updates that install themselves need an Apple Developer ID.
 
 ## Android: install and build
 

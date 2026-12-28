@@ -20,6 +20,10 @@ const APP_ICON = {
   telegram: svg('<path d="M21 4L3 11l6 2.500L11.5 20 21 4zM9 13.500L21 4"/>'),
   gmail: MAIL, outlook: MAIL, music: svg('<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>')
 };
+const SOUND = {
+  on: svg('<path d="M4 10v4h4l5 4V6l-5 4z"/><path d="M16.5 9a4.5 4.5 0 0 1 0 6"/>'),
+  off: svg('<path d="M4 10v4h4l5 4V6l-5 4z"/><path d="M17 10l4 4M21 10l-4 4"/>')
+};
 const APP_LABEL = { music: 'Music' };
 // At rest the bar shows a short address; the full one appears when you click into it.
 const shortUrl = (u) => (u || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/^([^/?#]+)\/$/, '$1');
@@ -131,37 +135,135 @@ function render() {
   $('#webpanel').hidden = !panel;
   $('#webpanel-title').textContent = panel ? panel.name : '';
 
-  // vertical tabs
+  // tabs: pinned ones as small tiles, the rest as a list
+  document.body.classList.toggle('no-tabs', !!S.sidebarHidden);
   const q = $('#tab-search').value.trim().toLowerCase();
   const mine = S.tabs.filter(t => t.ws === S.activeWs);
   const visible = mine.filter(t => !q || t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q));
   const tiled = new Set(S.tiles.map(t => t.id));
-  const key = JSON.stringify([S.activeId, [...tiled], visible.map(t => [t.id, t.title, t.favicon, t.loading, t.asleep, t.container, t.tor])]);
+  const key = JSON.stringify([S.activeId, [...tiled], visible.map(t => [t.id, t.title, t.favicon, t.loading, t.asleep, t.container, t.tor, t.pinned, t.muted, t.audible])]);
   const list = $('#tab-list');
-  if (list.dataset.key !== key) {
+  if (list.dataset.key !== key && !dragId) {
     list.dataset.key = key;
-    list.replaceChildren();
-    for (const t of visible) {
-      const c = S.containers.find(x => x.id === t.container);
-      const fav = t.loading ? el('span', { class: 'spin' })
-        : t.favicon ? el('img', { class: 'fav', src: t.favicon, alt: '' }) : el('span', { class: 'fav' });
-      if (fav.tagName === 'IMG') fav.addEventListener('error', () => fav.replaceWith(el('span', { class: 'fav' })));
-      const tag = t.tor ? el('span', { class: 'tag', style: { color: 'var(--tor)' } }, 'Tor')
-        : tiled.has(t.id) ? el('span', { class: 'tag', style: { color: 'var(--lime)' } }, 'Tiled') : null;
-      const row = el('div', {
-        class: 'tab' + (t.id === S.activeId ? ' active' : '') + (t.asleep && t.id !== S.activeId ? ' asleep' : ''),
-        title: `${t.title}\n${t.url}${c ? `\nContainer: ${c.name}` : ''}${t.asleep ? '\nSleeping' : ''}\n⌘-click to tile with the current tab · right-click for containers and Send to device`,
-        onclick: (e) => api.send(e.metaKey || e.shiftKey ? 'tab:tile' : 'tab:activate', t.id),
-        oncontextmenu: (e) => { e.preventDefault(); api.send('tab:menu', t.id); },
-        onauxclick: (e) => { if (e.button === 1) api.send('tab:close', t.id); }
-      }, fav, el('span', { class: 'title' }, t.title || t.url), tag,
-        el('button', { class: 'close', 'aria-label': `Close ${t.title}`, html: ICON.close, onclick: (e) => { e.stopPropagation(); api.send('tab:close', t.id); } }));
-      if (c) row.style.borderLeftColor = c.color;
-      if (t.tor) row.style.borderLeftColor = 'var(--tor)';
-      list.append(row);
-    }
+    list.replaceChildren(...visible.filter(t => !t.pinned).map(t => tabRow(t, tiled)));
+    $('#pin-list').replaceChildren(...visible.filter(t => t.pinned).map(t => pinTile(t)));
   }
+  const busy = S.downloads.some(d => d.state === 'progressing');
+  document.querySelectorAll('[data-side=downloads]').forEach(b => b.classList.toggle('busy', busy));
+  document.querySelectorAll('[data-side=site]').forEach(b => b.classList.toggle('dot', S.watches.some(w => w.unseen)));
   renderSide();
+}
+
+let dragId = null; // tab being dragged; the list is not redrawn meanwhile
+function favOf(t) {
+  if (t.loading) return el('span', { class: 'spin' });
+  if (!t.favicon) return el('span', { class: 'fav' });
+  const img = el('img', { class: 'fav', src: t.favicon, alt: '', draggable: 'false' });
+  img.addEventListener('error', () => img.replaceWith(el('span', { class: 'fav' })));
+  return img;
+}
+const tabEvents = (t) => ({
+  draggable: 'true', 'data-id': t.id,
+  onclick: (e) => api.send(e.metaKey || e.shiftKey ? 'tab:tile' : 'tab:activate', t.id),
+  oncontextmenu: (e) => { e.preventDefault(); api.send('tab:menu', t.id); },
+  onauxclick: (e) => { if (e.button === 1) api.send('tab:close', t.id); },
+  ondragstart: (e) => { dragId = t.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', t.url); e.currentTarget.classList.add('dragging'); document.body.classList.add('drag-tab'); },
+  ondragend: () => { dragId = null; clearDrop(); document.body.classList.remove('drag-tab'); $('#tab-list').dataset.key = ''; render(); }
+});
+function pinTile(t) {
+  const c = S.containers.find(x => x.id === t.container);
+  const fav = favOf(t);
+  const initial = () => el('b', {}, (t.title || '?')[0].toUpperCase());
+  const letter = t.favicon || t.loading ? fav : initial();
+  if (letter.tagName === 'IMG') letter.addEventListener('error', () => b.querySelector('span.fav')?.replaceWith(initial()));
+  const b = el('button', { class: 'pin' + (t.id === S.activeId ? ' active' : '') + (t.asleep && t.id !== S.activeId ? ' asleep' : ''), title: t.title, 'aria-label': `${t.title}, pinned`, ...tabEvents(t) }, letter,
+    t.audible || t.muted ? el('i', { class: 'sound', html: t.muted ? SOUND.off : SOUND.on }) : null);
+  if (c) b.style.borderColor = c.color;
+  return b;
+}
+function tabRow(t, tiled) {
+  const c = S.containers.find(x => x.id === t.container);
+  const tag = t.tor ? el('span', { class: 'tag', style: { color: 'var(--tor)' } }, 'Tor')
+    : tiled.has(t.id) ? el('span', { class: 'tag', style: { color: 'var(--lime)' } }, 'Tiled') : null;
+  const sound = t.audible || t.muted ? el('button', { class: 'sound', 'aria-label': t.muted ? `Unmute ${t.title}` : `Mute ${t.title}`, title: t.muted ? 'Unmute' : 'Mute', html: t.muted ? SOUND.off : SOUND.on,
+    onclick: (e) => { e.stopPropagation(); api.send('tab:mute', t.id); } }) : null;
+  const row = el('div', {
+    class: 'tab' + (t.id === S.activeId ? ' active' : '') + (t.asleep && t.id !== S.activeId ? ' asleep' : ''),
+    title: `${t.title}\n${t.url}${c ? `\nContainer: ${c.name}` : ''}${t.asleep ? '\nSleeping' : ''}\n⌘-click to tile with the current tab · right-click for more · drag to reorder`,
+    ...tabEvents(t)
+  }, favOf(t), el('span', { class: 'title' }, t.title || t.url), sound, tag,
+    el('button', { class: 'close', 'aria-label': `Close ${t.title}`, html: ICON.close, onclick: (e) => { e.stopPropagation(); api.send('tab:close', t.id); } }));
+  if (c) row.style.borderLeftColor = c.color;
+  if (t.tor) row.style.borderLeftColor = 'var(--tor)';
+  return row;
+}
+const clearDrop = () => document.querySelectorAll('.drop').forEach(n => n.classList.remove('drop'));
+for (const [sel, pinned] of [['#pin-list', true], ['#tab-list', false]]) {
+  const box = $(sel);
+  // The tab the dragged one would land in front of, or null for the end.
+  const target = (e) => [...box.querySelectorAll('[data-id]')].find(n => {
+    const r = n.getBoundingClientRect();
+    return pinned ? e.clientY < r.bottom && e.clientX < r.left + r.width / 2 : e.clientY < r.top + r.height / 2;
+  });
+  box.addEventListener('dragover', (e) => { if (!dragId) return; e.preventDefault(); clearDrop(); (target(e) || box).classList.add('drop'); });
+  box.addEventListener('drop', (e) => {
+    if (!dragId) return;
+    e.preventDefault();
+    const before = target(e);
+    api.send('tab:move', { id: dragId, before: before ? Number(before.dataset.id) : null, pinned });
+  });
+}
+
+const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
+function renderDownloads() {
+  const act = (d, action, text) => el('button', { class: 'act', onclick: () => api.send('download', { id: d.id, action }) }, text);
+  const say = { completed: (d) => size(d.received), cancelled: () => 'Cancelled', interrupted: () => 'Failed',
+    paused: (d) => `Paused at ${size(d.received)}`, progressing: (d) => (d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received)) };
+  $('#dl-list').replaceChildren(...(S.downloads.length ? S.downloads.map(d => {
+    const live = d.state === 'progressing' || d.state === 'paused';
+    const bar = live && d.total ? el('div', { class: 'meter' }, el('i', { style: { width: `${Math.round(d.received / d.total * 100)}%` } })) : null;
+    return el('div', { class: 'list-item' },
+      el('div', { class: 'main', title: d.name, onclick: () => api.send('download', { id: d.id, action: 'open' }) }, el('div', { class: 't' }, d.name), el('div', { class: 's' }, (say[d.state] || say.interrupted)(d)), bar),
+      ...(live ? [act(d, d.state === 'paused' ? 'resume' : 'pause', d.state === 'paused' ? 'Resume' : 'Pause'), act(d, 'cancel', 'Cancel')]
+        : d.state === 'completed' ? [act(d, 'open', 'Open'), act(d, 'show', 'Show in Finder')] : [act(d, 'retry', 'Try again'), act(d, 'forget', 'Remove')]));
+  }) : [el('p', { class: 'muted small' }, 'Nothing downloaded yet.')]));
+  $('#dl-clear').hidden = !S.downloads.length;
+}
+function renderSite() {
+  const host = (S.active?.host || '').replace(/^www\./, ''), b = S.boost;
+  $('#site-none').hidden = !!host;
+  $('#site-body').hidden = !host;
+  $('#boost-host').textContent = `My changes on ${host}`;
+  $('#boost-on').setAttribute('aria-checked', !b.off);
+  $('#boost-hidden').replaceChildren(...b.hidden.map((h, i) => el('div', { class: 'list-item' }, el('div', { class: 'main' }, el('div', { class: 't', title: h }, `Hidden element ${i + 1}`), el('div', { class: 's' }, h)),
+    el('button', { class: 'act', onclick: () => api.send('boost:set', { hidden: b.hidden.filter(x => x !== h) }) }, 'Show again'))));
+  if (document.activeElement !== $('#boost-font')) $('#boost-font').value = b.font;
+  if (document.activeElement !== $('#boost-size') || $('#boost-size').dataset.host !== host) $('#boost-size').value = b.size;
+  $('#boost-size').dataset.host = host;
+  $('#boost-size-out').textContent = `${$('#boost-size').value}%`;
+  if (document.activeElement !== $('#boost-css')) $('#boost-css').value = b.css;
+  $('#watch-add').disabled = !host || S.active.tor;
+  $('#watch-check').disabled = S.watchBusy || !S.watches.length;
+  $('#watch-check').textContent = S.watchBusy ? 'Checking…' : 'Check now';
+  $('#watch-list').replaceChildren(...S.watches.map(w => el('div', { class: 'list-item' + (w.unseen ? ' new' : '') },
+    el('div', { class: 'main', title: w.url, onclick: () => api.send('watch:open', w.id) }, el('div', { class: 't' }, w.title || w.url),
+      el('div', { class: 's' }, w.error || (w.changed ? `${w.note} · ${ago(w.changed)}` : w.checked ? `${w.now ? w.now + ' · ' : ''}No change, checked ${ago(w.checked)}` : 'First check running…'))),
+    el('button', { class: 'act', onclick: () => api.send('watch:remove', w.id) }, 'Stop'))));
+}
+async function loadHistory() {
+  const q = $('#hist-q').value.trim();
+  const items = await api.invoke('history:list', q) || [];
+  if (q !== $('#hist-q').value.trim()) return; // a newer search is on its way
+  const out = []; let day = '';
+  for (const h of items) {
+    const d = new Date(h.last).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+    if (d !== day) { day = d; out.push(el('h4', {}, d === new Date().toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }) ? 'Today' : d)); }
+    const row = el('div', { class: 'list-item' }, el('div', { class: 'main', title: h.url, onclick: () => api.send('tab:new', h.url) }, el('div', { class: 't' }, h.title || h.url),
+      el('div', { class: 's' }, `${new Date(h.last).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${shortUrl(h.url)}`)),
+      el('button', { class: 'act', onclick: () => { api.send('history:remove', h.url); row.remove(); } }, 'Remove'));
+    out.push(row);
+  }
+  $('#hist-list').replaceChildren(...(out.length ? out : [el('p', { class: 'muted small' }, q ? 'No matching pages. Press Ask AI to search in your own words.' : 'Pages you visit show up here. Tor tabs never do.')]));
 }
 
 function renderSide() {
@@ -187,6 +289,13 @@ function renderSide() {
     ? 'Tor tabs need Tor installed once. In Terminal: brew install tor'
     : S.tor.progress > 0 && S.tor.progress < 100 ? `Connecting to Tor… ${S.tor.progress}%`
     : 'Tor tabs hide your location by routing through the Tor network. Nothing from them is saved.';
+
+  if (side === 'site') renderSite();
+  if (side === 'downloads') renderDownloads();
+  $('#hist-reopen').disabled = !S.closedCount;
+  $('#arch').hidden = !S.archived.length;
+  $('#arch summary').textContent = `Put away by auto-tidy (${S.archived.length})`;
+  $('#arch-list').replaceChildren(...S.archived.map((t, i) => el('div', { class: 'list-item' }, el('div', { class: 'main', title: t.url, onclick: () => api.send('archive:open', i) }, el('div', { class: 't' }, t.title || t.url), el('div', { class: 's' }, shortUrl(t.url))))));
 
   // vpn
   $('#vpn-switch').setAttribute('aria-checked', !!S.vpn.enabled);
@@ -246,6 +355,9 @@ function renderSide() {
   $('#set-search').value = S.search;
   if (document.activeElement !== $('#set-sleep')) $('#set-sleep').value = S.sleepMinutes;
   $('#set-battery').checked = S.batterySaver;
+  if (document.activeElement !== $('#set-tidy')) $('#set-tidy').value = String(S.tidyDays);
+  $('#set-touch').checked = S.touchId.on;
+  $('#set-touch-row').hidden = !S.touchId.available;
   $('#set-key').placeholder = S.ai.ready ? 'Key saved. Paste a new one to replace it' : 'sk-ant-…';
   const wm = $('#ws-rows'); wm.replaceChildren();
   for (const w of S.workspaces) {
@@ -270,7 +382,7 @@ function renderPasswords() {
     const secret = el('div', { class: 's' }, p.username || '(no username)');
     list.append(el('div', { class: 'list-item' },
       el('div', { class: 'main' }, el('div', { class: 't' }, p.origin.replace(/^https?:\/\//, '')), secret),
-      el('button', { class: 'act', onclick: async () => { secret.textContent = `${p.username} · ${await api.invoke('pw:reveal', p.id)}`; } }, 'Show'),
+      el('button', { class: 'act', onclick: async () => { const pw = await api.invoke('pw:reveal', p.id); if (pw != null) secret.textContent = `${p.username} · ${pw}`; } }, 'Show'),
       el('button', { class: 'act', onclick: async () => { if (await api.invoke('pw:copy', p.id)) $('#pw-status').textContent = 'Copied. The clipboard clears in 1 minute.'; } }, 'Copy'),
       el('button', { class: 'act', onclick: () => api.send('pw:remove', p.id) }, 'Delete')));
   }
@@ -283,13 +395,15 @@ function openSide(name) {
   if (side === 'ai') setTimeout(() => $('#chat-input').focus(), 0);
   if (side === 'collections') setTimeout(() => $('#col-name').focus(), 0);
   if (side === 'passwords') loadPasswords();
+  if (side === 'history') { loadHistory(); setTimeout(() => $('#hist-q').focus(), 0); }
 }
 
 // ---------- AI chat ----------
 function renderChat(pending) {
   const box = $('#chat'); box.replaceChildren();
   if (!chat.length) box.append(el('div', { class: 'msg hint' }, 'Ask Bruhza AI about the page you are reading or the tabs in this workspace.'));
-  for (const m of chat) box.append(el('div', { class: 'msg ' + (m.error ? 'err' : m.role === 'user' ? 'user' : 'bot') }, m.content));
+  for (const m of chat) box.append(el('div', { class: 'msg ' + (m.error ? 'err' : m.role === 'user' ? 'user' : 'bot') }, m.content,
+    m.undo ? el('button', { class: 'ghost small undo', onclick: async () => { m.undo = false; await api.invoke('ai:undo'); renderChat(false); } }, 'Undo') : null));
   if (pending) box.append(el('div', { class: 'msg bot' }, 'Thinking…'));
   box.scrollTop = box.scrollHeight;
 }
@@ -299,14 +413,17 @@ async function ask(text) {
   renderChat(true);
   const messages = chat.filter(m => !m.error).map(({ role, content }) => ({ role, content }));
   const r = await api.invoke('ai:ask', { messages, usePage: $('#use-page').checked });
-  if (r?.error) chat.push({ role: 'assistant', content: r.error, error: true });
-  else chat.push({ role: 'assistant', content: r?.text || '(no answer)' });
+  for (const m of chat) if (r?.canUndo) m.undo = false; // only the latest change can be undone
+  if (r?.error) chat.push({ role: 'assistant', content: r.error, error: true, undo: r.canUndo });
+  else chat.push({ role: 'assistant', content: r?.text || '(no answer)', undo: r?.canUndo });
   renderChat(false);
 }
 
 // ---------- events ----------
 let submitted = false;
-$('#omnibox').addEventListener('submit', (e) => { e.preventDefault(); submitted = true; api.send('navigate', $('#address').value); $('#address').blur(); });
+$('#omnibox').addEventListener('submit', (e) => { e.preventDefault(); submitted = true;
+  if (pickIndex > 0) api.send('suggest:go', pickIndex); else api.send('navigate', $('#address').value);
+  closeSuggest(); $('#address').blur(); });
 let justFocused = false;
 $('#address').addEventListener('focus', () => { justFocused = true; $('#address').value = S?.active?.url || ''; $('#address').select(); });
 $('#address').addEventListener('mouseup', () => {
@@ -314,9 +431,32 @@ $('#address').addEventListener('mouseup', () => {
   if (justFocused && x.selectionStart === x.selectionEnd) x.select(); // first click selects the whole address
   justFocused = false;
 });
-$('#address').addEventListener('blur', () => { if (!submitted) $('#address').value = shortUrl(S?.active?.url); submitted = false; });
+$('#address').addEventListener('blur', () => { if (!submitted) $('#address').value = shortUrl(S?.active?.url); submitted = false; setTimeout(closeSuggest, 150); });
+// Suggestions: main draws the list above the page; this keeps track of what is picked.
+let sugg = [], pickIndex = -1, typed = '', askNo = 0;
+async function updateSuggest() {
+  typed = $('#address').value;
+  const no = ++askNo;
+  const got = await api.invoke('suggest', typed) || [];
+  if (no !== askNo || document.activeElement !== $('#address')) return;
+  sugg = got; pickIndex = sugg.length ? 0 : -1;
+  drawSuggest();
+}
+function drawSuggest() {
+  if (!sugg.length) return api.send('suggest:hide');
+  api.send('suggest:show', { rect: rectOf($('#omnibox')), index: pickIndex });
+}
+function moveSuggest(by) { // the list grows upward from the address bar, so Up means the next one
+  pickIndex = (pickIndex + by + sugg.length) % sugg.length;
+  $('#address').value = pickIndex ? sugg[pickIndex].url : typed;
+  drawSuggest();
+}
+function closeSuggest() { askNo++; sugg = []; pickIndex = -1; api.send('suggest:hide'); }
+$('#address').addEventListener('input', updateSuggest);
 $('#side-close').onclick = () => openSide(side);
-$('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('#address').value = S?.active?.url || ''; $('#address').blur(); } });
+$('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape' && sugg.length) { e.preventDefault(); $('#address').value = typed; closeSuggest(); return; }
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { if (sugg.length) { e.preventDefault(); moveSuggest(e.key === 'ArrowUp' ? 1 : -1); } return; }
+  if (e.key === 'Escape') { $('#address').value = S?.active?.url || ''; $('#address').blur(); } });
 $('#back').onclick = () => api.send('nav', 'back');
 $('#forward').onclick = () => api.send('nav', 'forward');
 $('#reload').onclick = () => api.send('nav', S?.active?.loading ? 'stop' : 'reload');
@@ -377,7 +517,7 @@ $('#ws-form').addEventListener('submit', (e) => {
   api.send('ws:add', { name, color: PALETTE[S.workspaces.length % PALETTE.length] }); $('#ws-new').value = '';
 });
 $('#set-save').onclick = () => {
-  const s = { model: $('#set-model').value, search: $('#set-search').value, sleepMinutes: Number($('#set-sleep').value), batterySaver: $('#set-battery').checked };
+  const s = { model: $('#set-model').value, search: $('#set-search').value, sleepMinutes: Number($('#set-sleep').value), batterySaver: $('#set-battery').checked, tidyDays: Number($('#set-tidy').value), touchId: $('#set-touch').checked };
   if ($('#set-key').value.trim()) s.key = $('#set-key').value.trim();
   api.send('settings', s);
   $('#set-key').value = '';
@@ -386,6 +526,57 @@ $('#set-save').onclick = () => {
 };
 $('#open-store').onclick = () => api.send('open-store');
 $('#set-default').onclick = () => { api.send('default-browser'); $('#set-status').textContent = 'macOS will ask you to confirm Bruhza as your default browser.'; };
+
+// find in page
+function openFind() {
+  $('#findbar').hidden = false;
+  $('#find-text').focus(); $('#find-text').select();
+  if ($('#find-text').value) api.send('find', $('#find-text').value);
+}
+function closeFind(tell = true) { $('#findbar').hidden = true; $('#find-count').textContent = ''; if (tell) api.send('find:stop'); }
+const findStep = (back) => api.send('find', $('#find-text').value, { next: true, back });
+$('#find-text').addEventListener('input', () => { $('#find-count').textContent = ''; api.send('find', $('#find-text').value); });
+$('#findbar').addEventListener('submit', (e) => { e.preventDefault(); findStep(false); });
+$('#findbar').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+  if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); findStep(true); }
+});
+$('#find-prev').onclick = () => findStep(true);
+$('#find-next').onclick = () => findStep(false);
+$('#find-close').onclick = () => closeFind();
+api.on('find:open', openFind);
+api.on('find:close', () => closeFind(false));
+api.on('find:result', ({ at, of }) => { if ($('#find-text').value) $('#find-count').textContent = of ? `${at} of ${of}` : 'No matches'; });
+
+// history, downloads, site tools
+$('#hist-q').addEventListener('input', loadHistory);
+$('#hist-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = $('#hist-q').value.trim();
+  if (!q) return $('#hist-q').focus();
+  openSide('ai');
+  ask(`Look in my browsing history: ${q}`);
+});
+$('#hist-clear').onchange = (e) => { if (e.target.value) api.send('history:clear', e.target.value); e.target.value = ''; };
+$('#hist-reopen').onclick = () => api.send('tab:reopen');
+api.on('history:changed', () => { if (side === 'history') loadHistory(); });
+$('#dl-clear').onclick = () => api.send('download', { action: 'clear' });
+api.on('download:start', () => showToast('Download started'));
+$('#boost-on').onclick = () => api.send('boost:set', { off: !S.boost.off });
+$('#boost-pick').onclick = () => api.send('boost:pick');
+$('#boost-font').onchange = (e) => api.send('boost:set', { font: e.target.value });
+$('#boost-size').oninput = (e) => { $('#boost-size-out').textContent = `${e.target.value}%`; api.send('boost:set', { size: Number(e.target.value) }); };
+$('#boost-css-save').onclick = () => api.send('boost:set', { css: $('#boost-css').value });
+$('#boost-reset').onclick = () => { $('#boost-size').value = 100; api.send('boost:set', { hidden: [], font: '', size: 100, css: '', off: false }); };
+$('#watch-add').onclick = () => api.send('watch:add');
+$('#watch-check').onclick = () => api.send('watch:check');
+$('#sidebar-btn').onclick = () => api.send('sidebar:toggle');
+let toastTimer;
+function showToast(text) {
+  $('#toast').textContent = text; $('#toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').hidden = true; }, 4000);
+}
+api.on('toast', showToast);
 
 api.on('state', (s) => { S = s; render(); });
 api.on('focus-address', () => { $('#address').focus(); $('#address').select(); });
