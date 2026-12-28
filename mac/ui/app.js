@@ -8,6 +8,21 @@ let pwCache = [];
 let lastActiveId = null;
 
 const ICON = { close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>' };
+const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const SITE_ICON = {
+  search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/>'),
+  secure: svg('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+  open: svg('<circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16v.1"/>')
+};
+const CHAT = svg('<path d="M4 5h16v11H10l-4 4v-4H4z"/>'), MAIL = svg('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M4 7l8 6 8-6"/>');
+const APP_ICON = {
+  whatsapp: CHAT, messenger: svg('<path d="M12 4c5 0 9 3.3 9 7.5S17 19 12 19c-1 0-2-.1-3-.4L5 21v-4c-1.3-1.4-2-3.3-2-5.500C3 7.3 7 4 12 4z"/>'),
+  telegram: svg('<path d="M21 4L3 11l6 2.500L11.5 20 21 4zM9 13.500L21 4"/>'),
+  gmail: MAIL, outlook: MAIL, music: svg('<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>')
+};
+const APP_LABEL = { music: 'Music' };
+// At rest the bar shows a short address; the full one appears when you click into it.
+const shortUrl = (u) => (u || '').replace(/^https?:\/\/(www\.)?/i, '').replace(/^([^/?#]+)\/$/, '$1');
 const PALETTE = ['#D4F20A', '#B79CFF', '#5FE3B0', '#FF9A4D', '#6FB6FF', '#FF7AA8'];
 
 function el(tag, props = {}, ...kids) {
@@ -61,7 +76,20 @@ function render() {
   $('#back').disabled = !a.canBack;
   $('#forward').disabled = !a.canForward;
   // Switching tabs (or opening a new one) always shows that tab's address, even mid-edit.
-  if (S.activeId !== lastActiveId || document.activeElement !== $('#address')) $('#address').value = a.url || '';
+  const editing = document.activeElement === $('#address');
+  if (S.activeId !== lastActiveId || !editing) $('#address').value = editing ? a.url || '' : shortUrl(a.url);
+  const site = !a.url ? 'search' : a.secure || /^(localhost|127\.0\.0\.1)$/.test(a.host) ? 'secure' : 'open';
+  const si = $('#site-icon');
+  if (si.dataset.kind !== site) {
+    si.dataset.kind = site;
+    si.innerHTML = SITE_ICON[site]; // constant icon markup only
+    si.title = site === 'secure' ? 'Secure connection' : site === 'open' ? 'Not secure: others on the network can see this page' : '';
+  }
+  $('#omnibox').classList.toggle('loading', !!a.loading);
+  $('#omnibox').classList.toggle('tor', !!a.tor);
+  $('#reload').classList.toggle('loading', !!a.loading);
+  $('#reload').title = a.loading ? 'Stop' : 'Reload (⌘R)';
+  $('#reload').setAttribute('aria-label', a.loading ? 'Stop' : 'Reload');
   lastActiveId = S.activeId;
   const badge = $('#badge');
   badge.hidden = !a.tor && !container;
@@ -93,11 +121,12 @@ function render() {
 
   // workspaces
   const wl = $('#ws-list'); wl.replaceChildren();
-  for (const w of S.workspaces) wl.append(el('button', { class: 'ws' + (w.id === S.activeWs ? ' on' : ''), onclick: () => api.send('ws:switch', w.id) }, w.name));
+  for (const w of S.workspaces) wl.append(el('button', { class: 'ws' + (w.id === S.activeWs ? ' on' : ''), onclick: () => api.send('ws:switch', w.id) }, el('i', { style: { background: w.color } }), w.name));
 
   // sidebar apps: messengers, mail, music
   const pl = $('#panel-list'); pl.replaceChildren();
-  for (const p of S.panels) pl.append(el('button', { class: 'app-btn' + (S.activePanel === p.id ? ' on' : ''), title: p.name, onclick: () => api.send('panel:toggle', p.id) }, p.name));
+  for (const p of S.panels) pl.append(el('button', { class: 'app-btn' + (S.activePanel === p.id ? ' on' : ''), title: p.name, onclick: () => api.send('panel:toggle', p.id) },
+    el('span', { html: APP_ICON[p.id] || CHAT }), el('span', { class: 'name' }, APP_LABEL[p.id] || p.name)));
   const panel = S.panels.find(p => p.id === S.activePanel);
   $('#webpanel').hidden = !panel;
   $('#webpanel-title').textContent = panel ? panel.name : '';
@@ -138,6 +167,8 @@ function render() {
 function renderSide() {
   $('#side').hidden = !side;
   document.querySelectorAll('[data-side]').forEach(b => b.classList.toggle('on', b.dataset.side === side));
+  $('#side-title').textContent = side ? $(`.side-tabs [data-side=${side}]`).title : '';
+  $('#ai-btn').classList.toggle('on', side === 'ai');
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === side));
   if (!S) return;
   const a = S.active || {};
@@ -274,8 +305,17 @@ async function ask(text) {
 }
 
 // ---------- events ----------
-$('#omnibox').addEventListener('submit', (e) => { e.preventDefault(); api.send('navigate', $('#address').value); $('#address').blur(); });
-$('#address').addEventListener('focus', () => $('#address').select());
+let submitted = false;
+$('#omnibox').addEventListener('submit', (e) => { e.preventDefault(); submitted = true; api.send('navigate', $('#address').value); $('#address').blur(); });
+let justFocused = false;
+$('#address').addEventListener('focus', () => { justFocused = true; $('#address').value = S?.active?.url || ''; $('#address').select(); });
+$('#address').addEventListener('mouseup', () => {
+  const x = $('#address');
+  if (justFocused && x.selectionStart === x.selectionEnd) x.select(); // first click selects the whole address
+  justFocused = false;
+});
+$('#address').addEventListener('blur', () => { if (!submitted) $('#address').value = shortUrl(S?.active?.url); submitted = false; });
+$('#side-close').onclick = () => openSide(side);
 $('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('#address').value = S?.active?.url || ''; $('#address').blur(); } });
 $('#back').onclick = () => api.send('nav', 'back');
 $('#forward').onclick = () => api.send('nav', 'forward');

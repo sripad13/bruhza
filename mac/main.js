@@ -21,6 +21,7 @@ const { Tor } = require('./features/tor');
 
 const NEWTAB = 'bruhza://newtab/';
 const TORPAGE = 'bruhza://tor/';
+const PAGE_RADIUS = 12; // matches #viewport in ui/style.css
 const UI_DIR = path.join(__dirname, 'ui');
 const WEB_STORE = 'https://chromewebstore.google.com/';
 const ARCHIVE = 'https://web.archive.org/web/';
@@ -264,6 +265,7 @@ function wake(t) {
     }
   });
   view.setBackgroundColor('#0A0A0B');
+  view.setBorderRadius(PAGE_RADIUS);
   t.view = view;
   t.asleep = false;
   const wc = view.webContents;
@@ -393,6 +395,7 @@ function attachActive() {
     if (!x) return;
     wake(x);
     if (!win.contentView.children.includes(x.view)) win.contentView.addChildView(x.view);
+    x.view.setBorderRadius(full ? 0 : PAGE_RADIUS);
     x.view.setBounds(rects[i]);
     if (visibleIds.length > 1) tileLayout.push({ id, ...rects[i] });
   });
@@ -574,6 +577,7 @@ function togglePanel(id) {
     if (!panelViews[id]) {
       const v = new WebContentsView({ webPreferences: { contextIsolation: true, sandbox: true } });
       v.setBackgroundColor('#0A0A0B');
+      v.setBorderRadius(PAGE_RADIUS);
       v.webContents.setWindowOpenHandler(({ url }) => { activate(makeTab({ url }).id); return { action: 'deny' }; });
       v.webContents.loadURL(p.url).catch(() => {});
       panelViews[id] = v;
