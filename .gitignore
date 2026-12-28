@@ -3,6 +3,8 @@ mac/dist/
 .DS_Store
 .gradle/
 build/
+# Mac app icon and entitlements, needed for packaging
+!mac/build/
 android/local.properties
 .idea/
 *.iml

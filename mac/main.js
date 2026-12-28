@@ -86,6 +86,7 @@ const DEFAULTS = {
   activeByWs: {},
   shields: { enabled: true, allow: [] },
   cleanLinks: true,
+  sitePermissions: {},
   sessions: [],
   focus: { limits: {}, usage: {}, snoozed: {} },
   stats: { total: 0, days: {} },
@@ -187,12 +188,65 @@ function setupSession(ses, { isTor = false } = {}) {
   if (sessions.has(ses)) return ses;
   sessions.add(ses);
   ses.__tor = isTor;
+  setupPermissions(ses, isTor);
   if (ses !== session.defaultSession) ses.protocol.handle('bruhza', bruhzaHandler);
   if (store.shields.enabled) enableBlocking(ses);
   if (isTor) ses.setProxy({ proxyRules: tor.proxy, proxyBypassRules: '<-loopback>' }).catch(() => {});
   else applyVpnTo(ses).catch(() => {});
   return ses;
 }
+
+// ---------- site permissions (camera, microphone, location…) ----------
+// Electron grants everything by default, so ask first and remember the answer for each site.
+const FREE_PERMISSIONS = new Set(['fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write']);
+const PERMISSION_NAMES = {
+  camera: 'use your camera', microphone: 'use your microphone', geolocation: 'know your location',
+  notifications: 'send you notifications', 'clipboard-read': 'read your clipboard',
+  'display-capture': 'record your screen', midi: 'use your MIDI devices', midiSysex: 'use your MIDI devices',
+  openExternal: 'open another app', 'storage-access': 'use its cookies on other sites'
+};
+const isExtension = (u) => (u || '').startsWith('chrome-extension:');
+const permissionPrompts = new Map(); // question being shown -> promise of the answer
+
+function askPermission(origin, name) {
+  const saved = store.sitePermissions[origin]?.[name];
+  if (typeof saved === 'boolean') return Promise.resolve(saved);
+  const key = `${origin} ${name}`;
+  if (!permissionPrompts.has(key)) {
+    permissionPrompts.set(key, dialog.showMessageBox(win, {
+      type: 'question', buttons: ['Allow', "Don't Allow"], defaultId: 1, cancelId: 1,
+      message: `Allow ${hostOf(origin)} to ${PERMISSION_NAMES[name]}?`,
+      detail: 'Bruhza remembers your answer. To change it, choose View → Reset Site Permissions.'
+    }).then(({ response }) => {
+      const ok = response === 0;
+      store.sitePermissions[origin] = { ...store.sitePermissions[origin], [name]: ok };
+      save();
+      return ok;
+    }).finally(() => permissionPrompts.delete(key)));
+  }
+  return permissionPrompts.get(key);
+}
+function setupPermissions(ses, isTor) {
+  ses.setPermissionRequestHandler(async (wc, permission, done, details) => {
+    const url = details.requestingUrl || wc?.getURL() || '';
+    if (FREE_PERMISSIONS.has(permission) || isInternal(url) || isExtension(url)) return done(true);
+    const origin = originOf(url);
+    let names = [permission];
+    if (permission === 'media') {
+      names = (details.mediaTypes || []).map(m => (m === 'video' ? 'camera' : 'microphone'));
+      if (!names.length) names = ['display-capture'];
+    }
+    if (isTor || !win || !/^https?:/.test(origin) || names.some(n => !PERMISSION_NAMES[n])) return done(false);
+    try {
+      for (const n of names) if (!await askPermission(origin, n)) return done(false);
+      done(true);
+    } catch { done(false); }
+  });
+  // Sites read this before asking; only report "blocked" once the person has said no.
+  ses.setPermissionCheckHandler((_wc, permission, origin) =>
+    store.sitePermissions[originOf(origin)]?.[permission] !== false);
+}
+
 const torSession = () => setupSession(session.fromPartition('bruhza-tor'), { isTor: true });
 function sessionFor(t) {
   if (t.tor) return torSession();
@@ -245,6 +299,9 @@ function wireTab(t, wc) {
   });
   wc.on('did-navigate', (_e, url) => { t.url = url; push(); });
   wc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) { t.url = url; push(); } });
+  // Fullscreen video covers the whole window, not just the page area.
+  wc.on('enter-html-full-screen', () => { t.fullscreen = true; attachActive(); });
+  wc.on('leave-html-full-screen', () => { t.fullscreen = false; attachActive(); push(); });
   wc.on('focus', () => { if (tiles.includes(t.id) && activeId !== t.id) { activeId = t.id; extensions?.selectTab(wc); push(); } });
   wc.setWindowOpenHandler(({ url }) => {
     const n = makeTab({ url, ws: t.ws, container: t.container, tor: t.tor });
@@ -319,11 +376,17 @@ function attachActive() {
   if (!win) return;
   const t = activeTab();
   if (!t) return;
-  const visibleIds = tiles.length > 1 && tiles.includes(activeId) ? tiles : [activeId];
+  const full = !!(t.fullscreen && t.view);
+  const visibleIds = !full && tiles.length > 1 && tiles.includes(activeId) ? tiles : [activeId];
   for (const x of tabs) {
     if (x.view && !visibleIds.includes(x.id) && win.contentView.children.includes(x.view)) win.contentView.removeChildView(x.view);
   }
   const rects = visibleIds.length > 1 ? tileRects(viewRect, visibleIds.length) : [viewRect];
+  if (full) {
+    const { width, height } = win.getContentBounds();
+    rects[0] = { x: 0, y: 0, width, height };
+    win.contentView.addChildView(t.view); // on top of any open web panel
+  }
   tileLayout = [];
   visibleIds.forEach((id, i) => {
     const x = tabs.find(y => y.id === id);
@@ -377,6 +440,7 @@ function sleepTab(t) {
   if (win && win.contentView.children.includes(t.view)) win.contentView.removeChildView(t.view);
   t.view.webContents.close();
   t.view = null;
+  t.fullscreen = false;
   t.asleep = true;
   t.loading = false;
 }
@@ -1105,6 +1169,7 @@ function buildMenu() {
       { label: 'Read Aloud', accelerator: 'Alt+CmdOrCtrl+A', click: () => pageRun('__bruhza.readAloud()') },
       { label: 'Video Speed', submenu: [1, 1.5, 2, 4].map(r => ({ label: `${r}×`, click: () => pageRun(`__bruhza.speed(${r})`) })) },
       { label: 'Remove Tracking From Links', type: 'checkbox', checked: store.cleanLinks, click: (mi) => { store.cleanLinks = mi.checked; save(); } },
+      { label: 'Reset Site Permissions', click: () => { store.sitePermissions = {}; save(); } },
       { type: 'separator' },
       { label: 'Untile Tabs', click: () => { tiles = []; attachActive(); push(); } },
       { label: 'Next Tab', accelerator: 'Ctrl+Tab', click: cycle(1) },
@@ -1142,6 +1207,7 @@ function createWindow() {
   });
   win.loadFile(path.join(UI_DIR, 'index.html'));
   win.webContents.on('did-finish-load', () => { attachActive(); push(); });
+  win.on('resize', () => { if (activeTab()?.fullscreen) attachActive(); });
   win.on('closed', () => { win = null; });
 }
 

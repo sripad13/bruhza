@@ -6,9 +6,9 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist:mac": "electron-builder --mac",
-    "dist:win": "electron-builder --win",
-    "dist:linux": "electron-builder --linux"
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
   },
   "dependencies": {
     "@ghostery/adblocker-electron": "^2.20.3",
@@ -60,7 +60,13 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "extendInfo": {
+        "NSCameraUsageDescription": "Websites you allow in Bruhza can use the camera.",
+        "NSMicrophoneUsageDescription": "Websites you allow in Bruhza can use the microphone.",
+        "NSLocationUsageDescription": "Websites you allow in Bruhza can use your location.",
+        "NSLocationWhenInUseUsageDescription": "Websites you allow in Bruhza can use your location."
+      }
     },
     "win": {
       "icon": "build/icon.png"
@@ -71,5 +77,11 @@
         "AppImage"
       ]
     }
+  },
+  "author": "sripad13",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sripad13/bruhza.git",
+    "directory": "mac"
   }
 }

@@ -52,7 +52,7 @@ You need Node.js 20 or newer.
 cd mac
 npm install
 npm start            # run Bruhza
-npm run dist:mac     # build a .dmg for Apple silicon and Intel
+npm run dist:mac     # build a .dmg and .zip for Apple silicon and Intel (in mac/dist)
 ```
 
 | Shortcut | Action |
